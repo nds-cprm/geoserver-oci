@@ -1,7 +1,7 @@
 # https://docs.geoserver.org/main/en/user/production/index.html
 # https://docs.geoserver.org/main/en/user/production/java.html
-ARG JAVA_MAJOR_VERSION=11
-ARG GEOSERVER_VERSION=2.27.3
+ARG JAVA_MAJOR_VERSION=17
+ARG GEOSERVER_VERSION=2.28.6
 
 ARG MAVEN_IMAGE_TAG=3.8-eclipse-temurin-${JAVA_MAJOR_VERSION}
 ARG TOMCAT_IMAGE_TAG=9-jre${JAVA_MAJOR_VERSION}-temurin-jammy
@@ -46,9 +46,11 @@ LABEL org.opencontainers.image.source="https://github.com/nds-cprm/geoserver-oci
 LABEL org.opencontainers.image.authors="Carlos Eduardo Mota <carlos.mota@sgb.gov.br>"
 
 # base libs
+# libnss-wrapper: passwd/group entries for UIDs absent from /etc/passwd (OpenShift arbitrary UID),
+# so the JVM gets user.name and user.home (without them both are "?")
 RUN apt-get -y update && \
     apt-get install -y --no-install-recommends --no-install-suggests \
-        gettext-base && \
+        gettext-base libnss-wrapper && \
     apt-get -y autoremove && \
     rm -rf /var/lib/apt/lists/*
 
@@ -61,21 +63,38 @@ ENV GEOSERVER_VERSION=${GEOSERVER_VERSION} \
 # Entrypoint
 COPY docker-entrypoint.sh /
 
-# Geoserver default data dir
-RUN mkdir -p ${GEOSERVER_DATA_DIR} /usr/local/tomcat/conf/Catalina/localhost && \
-    chmod -R g=u ./webapps.dist/geoserver/data ${GEOSERVER_DATA_DIR} /usr/local/tomcat/conf/Catalina/localhost && \
-    chmod +x /docker-entrypoint.sh
-
 # CORS
 # https://tomcat.apache.org/tomcat-9.0-doc/config/filter.html#CORS_Filter
 # https://docs.geoserver.org/main/en/user/production/container.html#enable-cors-for-tomcat
 ENV GEOSERVER_CORS_ALLOWED_ORIGINS="*"
 ENV GEOSERVER_CONTEXT_PATH=/geoserver
 
+# HOME of any UID: the entrypoint passes it to the JVM as user.home (the JVM ignores HOME) and
+# uses it in the nss_wrapper entry of an arbitrary UID. /tmp is writable (tmpfs/emptyDir when read-only)
+ENV HOME=/tmp
+
 COPY templates/envsubst ./webapps.dist/geoserver/WEB-INF/templates
 
-RUN touch ./webapps.dist/geoserver/WEB-INF/web.xml && \
-    chmod g=u ./webapps.dist/geoserver/WEB-INF/web.xml
+# Non-root: UID 1000 with group 0, so the image also runs with the arbitrary UID
+# of OpenShift (always in group 0). No user is created: UID 1000 is not in
+# /etc/passwd on purpose, and the entrypoint registers any UID (1000 or arbitrary)
+# as geoserver through nss_wrapper, with HOME as its home. Nothing in the image is
+# written at start: the entrypoint generates the Tomcat context and the web.xml
+# with the CORS filter in conf/Catalina (the context points to it with
+# altDDName). What is written at runtime, all writable by group 0:
+#   ${GEOSERVER_DATA_DIR}                     GeoServer data dir (VOLUME)
+#   conf/Catalina                             context and web.xml generated at start
+#   logs, temp, work                          Tomcat (temp also holds the GeoTools EPSG database)
+#   /tmp                                      HOME (Java user.home) and nss_wrapper files
+# With a read-only root filesystem, mount a volume (tmpfs, emptyDir) on each of them
+RUN mkdir -p ${GEOSERVER_DATA_DIR} /usr/local/tomcat/conf/Catalina/localhost && \
+    chgrp -R 0 ${GEOSERVER_DATA_DIR} /usr/local/tomcat/conf/Catalina \
+        /usr/local/tomcat/logs /usr/local/tomcat/temp /usr/local/tomcat/work && \
+    chmod -R g=u ./webapps.dist/geoserver/data ${GEOSERVER_DATA_DIR} /usr/local/tomcat/conf/Catalina \
+        /usr/local/tomcat/logs /usr/local/tomcat/temp /usr/local/tomcat/work && \
+    chmod 755 /docker-entrypoint.sh
+
+USER 1000:0
 
 VOLUME [ "${GEOSERVER_DATA_DIR}" ]
 

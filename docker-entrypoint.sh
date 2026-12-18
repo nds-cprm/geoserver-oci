@@ -1,6 +1,37 @@
 #!/bin/bash
 set -ef -o pipefail
 
+# Files created by GeoServer (data dir, GeoWebCache) stay writable by the group (0 in OpenShift and
+# in the image user), so another UID of the same group (another pod, a new UID) keeps using them.
+# catalina.sh applies UMASK again (its default, 0027, would take the group write permission away)
+export UMASK=${UMASK:-0007}
+umask "$UMASK"
+
+# HOME (image default /tmp) is the home of any UID. The JVM ignores it and reads the passwd entry:
+# it gets user.home through -Duser.home (below, with CATALINA_OPTS)
+if [[ -z "$HOME" || "$HOME" == "/" ]]; then
+    export HOME=/tmp
+fi
+
+# User: the image creates no user, so UID 1000 and an arbitrary UID (OpenShift) have no passwd
+# entry (whoami fails, and the JVM gets user.name "?"). Register it through nss_wrapper, with HOME
+# as its home
+if ! whoami > /dev/null 2>&1; then
+    if NSS_WRAPPER_DIR=$(mktemp -d 2> /dev/null); then
+        export NSS_WRAPPER_PASSWD="${NSS_WRAPPER_DIR}/passwd"
+        export NSS_WRAPPER_GROUP="${NSS_WRAPPER_DIR}/group"
+        cp /etc/passwd "${NSS_WRAPPER_PASSWD}"
+        cp /etc/group "${NSS_WRAPPER_GROUP}"
+        echo "geoserver:x:$(id -u):$(id -g):GeoServer:${HOME}:/usr/sbin/nologin" >> "${NSS_WRAPPER_PASSWD}"
+        if ! getent group "$(id -g)" > /dev/null; then
+            echo "geoserver:x:$(id -g):" >> "${NSS_WRAPPER_GROUP}"
+        fi
+        export LD_PRELOAD=libnss_wrapper.so
+    else
+        echo "WARNING: /tmp is not writable by user $(id -u): starting without nss_wrapper (Java user.name will be '?')" >&2
+    fi
+fi
+
 if [[ -z "$JAVA_OPTS" ]]
 then
     export JAVA_OPTS="-server -Djava.awt.headless=true -Xms2G -Xmx4G"
@@ -36,13 +67,24 @@ then
     find ./webapps.dist/geoserver/data -maxdepth 1 -type f -name "*.xml" | xargs cp -vt $GEOSERVER_DATA_DIR
 fi
 
+# Tomcat context and web.xml, generated at every start from the pristine files of the image
+# (nothing in the image is written: it also runs with a read-only root filesystem). The context
+# uses the generated web.xml (with the CORS filter) through altDDName
+CATALINA_RUNTIME_DIR=$CATALINA_HOME/conf/Catalina
+if ! mkdir -p "$CATALINA_RUNTIME_DIR/localhost" "$CATALINA_RUNTIME_DIR/geoserver" 2> /dev/null || \
+   [[ ! -w "$CATALINA_RUNTIME_DIR/localhost" || ! -w "$CATALINA_RUNTIME_DIR/geoserver" ]]
+then
+    echo "$CATALINA_RUNTIME_DIR is not writable by user $(id -u): mount a volume there" \
+        "(emptyDir, tmpfs) when the root filesystem is read-only" >&2
+    exit 1
+fi
+
 # CORS
 # Geoserver >= 2.27: https://discourse.osgeo.org/t/org-geoserver-filters-xframeoptionsfilter-lost/146457
+GEOSERVER_WEB_XML=$CATALINA_RUNTIME_DIR/geoserver/web.xml
 TPL=$(envsubst < webapps.dist/geoserver/WEB-INF/templates/cross-origin.xml.envsubst)
-sed "/<\/web-app>/i $(echo $TPL)" webapps.dist/geoserver/WEB-INF/web.xml > /tmp/web.xml
+sed "/<\/web-app>/i $(echo $TPL)" webapps.dist/geoserver/WEB-INF/web.xml > "$GEOSERVER_WEB_XML"
 unset TPL
-cp /tmp/web.xml webapps.dist/geoserver/WEB-INF/web.xml
-rm -rf /tmp/web.xml
 
 # JMS Cluster
 if [[ -z "$CLUSTER_CONFIG_DIR" ]]
@@ -72,7 +114,10 @@ then
 
     if [[ -n "$CLUSTER_CONFIG_INSTANCE_NAME" ]]
     then
-        echo instanceName=${CLUSTER_CONFIG_INSTANCE_NAME} >> $CLUSTER_CONFIG_PROPERTIES
+        # the last line must end with a newline, or instanceName is glued to it (group=...instanceName=...),
+        # and the instance would join another group
+        [[ -z $(tail -c 1 "$CLUSTER_CONFIG_PROPERTIES") ]] || echo >> "$CLUSTER_CONFIG_PROPERTIES"
+        echo "instanceName=${CLUSTER_CONFIG_INSTANCE_NAME}" >> "$CLUSTER_CONFIG_PROPERTIES"
     fi
 fi
 
@@ -88,7 +133,7 @@ fi
 GEOSERVER_CSRF_DISABLED=${GEOSERVER_CSRF_DISABLED:-false}
 GEOSERVER_OPTS="$GEOSERVER_OPTS -DGEOSERVER_CSRF_DISABLED=${GEOSERVER_CSRF_DISABLED}"
 
-if [[ "$GEOSERVER_CSRF_DISABLED" == "false" &&  -n $GEOSERVER_CSRF_WHITELIST ]]
+if [[ "$GEOSERVER_CSRF_DISABLED" == "false" && -n $GEOSERVER_CSRF_WHITELIST ]]
 then
     GEOSERVER_OPTS="$GEOSERVER_OPTS -DGEOSERVER_CSRF_WHITELIST=$GEOSERVER_CSRF_WHITELIST"
 fi
@@ -121,14 +166,14 @@ then
     GEOSERVER_OPTS="$GEOSERVER_OPTS -Dapp-schema.properties=$GEOSERVER_APPSCHEMA_PROPERTIES_FILE"
 fi
 
-export CATALINA_OPTS="${CATALINA_OPTS} ${GEOSERVER_OPTS}"
+# user.home from HOME (last, so it wins over a user.home in the options)
+export CATALINA_OPTS="${CATALINA_OPTS} ${GEOSERVER_OPTS} -Duser.home=${HOME}"
 
-# Add context URL
-_CONTEXT_PATH=./conf/Catalina/localhost/${GEOSERVER_CONTEXT_PATH#*/}.xml
-if [[ ! -f "$_CONTEXT_PATH" ]]
-then
-    echo "Geoserver deploy file not found, creating one..."
-    echo "<Context docBase=\"$CATALINA_HOME/webapps.dist/geoserver\" />" > $_CONTEXT_PATH
-fi
+# Tomcat context (path from GEOSERVER_CONTEXT_PATH, "/a/b" -> a#b.xml), rewritten at every start; a
+# context left by an earlier start with another path is removed (the volume may outlive the container)
+_CONTEXT_NAME=${GEOSERVER_CONTEXT_PATH#/}
+_CONTEXT_FILE=$CATALINA_RUNTIME_DIR/localhost/${_CONTEXT_NAME//\//#}.xml
+find "$CATALINA_RUNTIME_DIR/localhost" -maxdepth 1 -name '*.xml' -delete
+echo "<Context docBase=\"$CATALINA_HOME/webapps.dist/geoserver\" altDDName=\"$GEOSERVER_WEB_XML\" />" > "$_CONTEXT_FILE"
 
 exec "$@"
