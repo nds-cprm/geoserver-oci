@@ -23,7 +23,11 @@ will be called multiple times if there are various feature collections
 
   <#list feature.attributes as attribute>
     <#if !attribute.isGeometry>
+      <#if attribute.value?starts_with("http://") || attribute.value?starts_with("https://")>
+      <td><a href="${attribute.value}" target="_blank">${attribute.value}</a></td>
+      <#else>
       <td>${attribute.value}</td>
+      </#if>
     </#if>
   </#list>
   </tr>
