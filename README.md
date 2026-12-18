@@ -1,43 +1,117 @@
 # GeoServer Container Image
 
-Uma implementação personalizada do GeoServer, compilado diretamente do código fonte
+Uma implementação personalizada do GeoServer, compilada diretamente do código-fonte e servida pelo Tomcat 9.
 
 Autor: Carlos Eduardo Mota
 
-## Build Args
-- TOMCAT_IMAGE_TAG=9-jre11-temurin-jammy
-- MAVEN_IMAGE_TAG=3.8-eclipse-temurin-11
-- MAVEN_OPTS="-Xmx512M"
-- ARG GEOSERVER_GIT_URL
-- GEOSERVER_VERSION=2.24.2 (testado com 2.17.x, 2.18.x, 2.19.x, 2.21.x, 2.22.x, 2.23.x, 2.24.x, 2.25.x)
-- GEOSERVER_DATA_DIR=/srv/geoserver/data
-- GEOSERVER_EXTENSIONS=oracle,sqlserver,excel,app-schema,importer,jms-cluster,backup-restore,control-flow
-- GEOSERVER_UID=10000
-- GEOSERVER_GID=10000
+## Tags
 
-## Environment Variables
-- JAVA_OPTS="-server -Djava.awt.headless=true -Xms2G -Xmx3G"
-- CATALINA_OPTS=""
-- GEOSERVER_VERSION=${GEOSERVER_VERSION}
-- GEOSERVER_DATA_DIR=${GEOSERVER_DATA_DIR}
-- GEOSERVER_OPTS="-XX:PerfDataSamplingInterval=500 \
-    -XX:SoftRefLRUPolicyMSPerMB=36000 \
-    -XX:NewRatio=2 \
-    -XX:+UseG1GC \
-    -XX:MaxGCPauseMillis=200 \
-    -XX:ParallelGCThreads=20 \
-    -XX:ConcGCThreads=5 \
-    -XX:InitiatingHeapOccupancyPercent=70 \
-    -XX:+CMSClassUnloadingEnabled \
-    -Dorg.geotools.referencing.forceXY=true \
-    -Dorg.geotools.shapefile.datetime=true \
-    -Dgeoserver.login.autocomplete=off"
-- GEOSERVER_CONSOLE_DISABLED=FALSE
-- GEOSERVER_CORS_ALLOWED_ORIGINS=""
-- GEOSERVER_CSRF_DISABLED=TRUE
-- GEOSERVER_DISABLE_MARLIN=FALSE
-- GEOWEBCACHE_CACHE_DIR=""
-- GEOSERVER_APPSCHEMA_PROPERTIES_FILE
+Publicadas em `docker.io/ndscprm/geoserver` pelos workflows do repositório, para amd64 e arm64:
 
-## Add extra fonts
-Mount font file on /usr/local/share/fonts
+| Tag | Exemplo | Descrição |
+| --- | --- | --- |
+| `<versão>-java<N>` | `2.28.6-java17` | Versão do GeoServer com o Java 11 ou 17. Republicada a cada build |
+| `<versão>-java<N>-<AAAAMMDD-HHmmss>` | `2.28.6-java17-20261204-033710` | Um build específico, que não muda |
+| `<versão>` | `2.28.6` | A mesma imagem da última tag `-java<N>` publicada para essa versão |
+
+## Uso
+
+```bash
+docker run -d --name geoserver -p 8080:8080 -v geoserver-data:/srv/geoserver/data ndscprm/geoserver:2.28.6-java17
+```
+
+A interface fica em `http://localhost:8080/geoserver/web/` (usuário `admin`, senha `geoserver`: troque na primeira entrada).
+
+## Usuário e permissões
+
+A imagem roda com o UID 1000 e o grupo 0 (`USER 1000:0`), sem usuário criado no `/etc/passwd`. Também roda com um UID arbitrário do grupo 0, como no OpenShift: tudo o que a imagem grava pertence ao grupo 0 e é gravável por ele.
+
+A home de qualquer UID é a variável `HOME` (padrão `/tmp`). A JVM não lê essa variável, então o entrypoint a passa como `-Duser.home` (por último no `CATALINA_OPTS`, prevalecendo sobre um `user.home` das opções). Para apontar a home para um volume, troque o `HOME`.
+
+Nem o UID 1000 nem um UID arbitrário têm entrada no `/etc/passwd`. O entrypoint registra o UID em uso pelo [nss_wrapper](https://cwrap.org/nss_wrapper.html) como `geoserver`, com home em `HOME` e arquivos `passwd`/`group` criados em `/tmp` (`LD_PRELOAD`). Sem isso, o `whoami` falha e a JVM recebe `user.name` igual a `?`. Se `/tmp` não for gravável, o GeoServer inicia sem o nss_wrapper e mostra um aviso.
+
+O entrypoint aplica `umask 0007` (variável `UMASK`): os arquivos criados pelo GeoServer no diretório de dados e no cache do GeoWebCache ficam graváveis pelo grupo, então outro UID do mesmo grupo (outro pod, outro UID depois de uma reinstalação) continua usando o volume. O `catalina.sh` do Tomcat lê a mesma variável.
+
+Volumes criados por versões anteriores da imagem, que rodavam como root, podem ter arquivos do root sem escrita para o grupo. Corrija uma vez, antes de usar esta versão:
+
+```bash
+docker run --rm --user 0 -v geoserver-data:/srv/geoserver/data --entrypoint sh ndscprm/geoserver:2.28.6-java17 \
+  -c 'chgrp -R 0 /srv/geoserver/data && chmod -R g=u /srv/geoserver/data'
+```
+
+## Filesystem somente leitura
+
+Nada da imagem é alterado no início. O entrypoint gera, a cada início, o contexto do Tomcat (caminho de `GEOSERVER_CONTEXT_PATH`) e o `web.xml` com o filtro de CORS em `conf/Catalina`; o contexto aponta para esse `web.xml` pelo atributo `altDDName`. A imagem grava só nestes caminhos:
+
+| Caminho | Conteúdo |
+| --- | --- |
+| `/srv/geoserver/data` | diretório de dados do GeoServer (`VOLUME`); também o cache do GeoWebCache, se `GEOWEBCACHE_CACHE_DIR` não apontar para outro lugar |
+| `/usr/local/tomcat/conf/Catalina` | contexto e `web.xml` gerados no início |
+| `/usr/local/tomcat/logs`, `/usr/local/tomcat/temp`, `/usr/local/tomcat/work` | Tomcat (o `temp` guarda também o banco EPSG do GeoTools) |
+| `/tmp` | arquivos temporários, `HOME` (`user.home` da JVM) e arquivos do nss_wrapper |
+
+Com `--read-only`, monte um volume em cada um deles:
+
+```bash
+docker run -d --name geoserver -p 8080:8080 --read-only \
+  --tmpfs /tmp --tmpfs /usr/local/tomcat/logs --tmpfs /usr/local/tomcat/temp --tmpfs /usr/local/tomcat/work \
+  --tmpfs /usr/local/tomcat/conf/Catalina:mode=0770,gid=0 \
+  -v geoserver-data:/srv/geoserver/data \
+  ndscprm/geoserver:2.28.6-java17
+```
+
+Sem o volume em `conf/Catalina`, o container para com uma mensagem que aponta o caminho.
+
+## Variáveis de ambiente
+
+| Variável | Padrão | Descrição |
+| --- | --- | --- |
+| `JAVA_OPTS` | `-server -Djava.awt.headless=true -Xms2G -Xmx4G` | Opções da JVM. Ajuste o heap ao limite de memória do container |
+| `CATALINA_OPTS` | opções do G1 (`-XX:+UseG1GC`...) | Opções do Tomcat |
+| `GEOSERVER_OPTS` | `forceXY`, `shapefile.datetime`, `login.autocomplete=off`, `oracle.jdbc.timezoneAsRegion=false` | Propriedades do GeoServer; o entrypoint acrescenta as das variáveis abaixo |
+| `GEOSERVER_DATA_DIR` | `/srv/geoserver/data` | Diretório de dados. Se estiver vazio, recebe a configuração inicial da imagem |
+| `GEOSERVER_CONTEXT_PATH` | `/geoserver` | Caminho da aplicação (`/a/b` também funciona) |
+| `GEOSERVER_CONSOLE_DISABLED` | `false` | `true` desliga a interface web |
+| `GEOSERVER_CORS_ALLOWED_ORIGINS` | `*` | Origens permitidas no filtro de CORS do Tomcat (separadas por vírgula) |
+| `GEOSERVER_CSRF_DISABLED` | `false` | `true` desliga a proteção contra CSRF |
+| `GEOSERVER_CSRF_WHITELIST` | | Domínios aceitos pela proteção contra CSRF (separados por vírgula) |
+| `GEOSERVER_DISABLE_MARLIN` | `false` | `true` desliga o renderizador Marlin |
+| `GEOWEBCACHE_CACHE_DIR` | | Diretório do cache do GeoWebCache (precisa existir e ser gravável) |
+| `GEOSERVER_APPSCHEMA_PROPERTIES_FILE` | | Arquivo de propriedades do App-Schema |
+| `CLUSTER_CONFIG_*` | | Configuração do JMS Cluster (`cluster.properties`), usada só quando o arquivo ainda não existe em `$GEOSERVER_DATA_DIR/cluster` (ou em `CLUSTER_CONFIG_DIR`) |
+| `UMASK` | `0007` | Máscara dos arquivos criados (ver [Usuário e permissões](#usuário-e-permissões)) |
+| `HOME` | `/tmp` | Home do usuário, passada à JVM como `user.home` (ver [Usuário e permissões](#usuário-e-permissões)) |
+
+## JMS Cluster
+
+A imagem traz a extensão [JMS Cluster](https://docs.geoserver.org/main/en/user/community/jms-cluster/index.html), configurada pelas variáveis `CLUSTER_CONFIG_*`. Com `CLUSTER_CONFIG_INSTANCE_NAME`, o nome entra no `cluster.properties` gerado. Limitações conhecidas:
+
+* **Workspace, namespace e datastore padrão não são replicados no Java 17 e 21.** A extensão tenta serializar o catálogo inteiro, e o Java recusa: o log do master mostra `No converter available` (`ReentrantLock` ou `AccessControlContext`). `--add-opens` só muda o erro de pacote, e o GeoServer 2.28 exige Java 17 ou mais novo. Os demais itens do catálogo (workspaces, stores, camadas, estilos) replicam. Depois de trocar um padrão no master, reinicie os slaves com o diretório de dados do master.
+* Arquivos de dados não passam pelo JMS: cada nó precisa do arquivo no mesmo caminho (volume compartilhado) ou de um banco.
+* Não recarregue o catálogo do master (`/rest/reload`) nem altere a configuração pelos slaves.
+
+## Fontes extras
+
+Monte os arquivos de fontes em `/usr/local/share/fonts`, ou crie uma imagem derivada:
+
+```dockerfile
+FROM ndscprm/geoserver:2.28.6-java17
+COPY fonts /usr/share/fonts/sgb
+```
+
+## Build
+
+```bash
+docker build --build-arg JAVA_MAJOR_VERSION=17 --build-arg GEOSERVER_VERSION=2.28.6 -t geoserver:local .
+.github/scripts/smoke-test.sh geoserver:local
+```
+
+| Build arg | Padrão |
+| --- | --- |
+| `JAVA_MAJOR_VERSION` | `11` |
+| `GEOSERVER_VERSION` | ver o `Dockerfile` |
+| `GEOSERVER_EXTENSIONS` | `oracle,sqlserver,excel,app-schema,importer,jms-cluster,backup-restore,control-flow,elasticsearch,wps,wps-download,monitor` |
+| `GEOSERVER_DATA_DIR` | `/srv/geoserver/data` |
+| `MAVEN_IMAGE_TAG`, `TOMCAT_IMAGE_TAG`, `MAVEN_OPTS`, `GEOSERVER_GIT_URL` | ver o `Dockerfile` |
+
+O teste de fumaça (`.github/scripts/smoke-test.sh`) roda no CI antes da publicação: usuário da imagem, UID arbitrário com filesystem somente leitura, `user.name`/`user.home` da JVM (nss_wrapper), outro contexto, CORS, reinício, permissões do diretório de dados e a mensagem sem o volume em `conf/Catalina`.
