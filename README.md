@@ -71,7 +71,7 @@ Sem o volume em `conf/Catalina`, o container para com uma mensagem que aponta o 
 | `GEOSERVER_OPTS` | | Propriedades do GeoServer (`-D...`), acrescentadas depois das padrão |
 | `GEOSERVER_DATA_DIR` | `/srv/geoserver/data` | Diretório de dados. Se estiver vazio, recebe a configuração inicial da imagem e as regras de acesso padrão (ver [Segurança da interface e dos dados](#segurança-da-interface-e-dos-dados)) |
 | `GEOSERVER_CONTEXT_PATH` | `/geoserver` | Caminho da aplicação: `/` (raiz) ou `/segmento[/segmento...]` (`/a/b` também funciona), cada segmento só com letras, dígitos e `. _ ~ -`. A barra no fim é ignorada. `.`, `..` e `/ROOT` (que o Tomcat serviria na raiz) impedem o início do container, com uma mensagem |
-| `GEOSERVER_CONSOLE_DISABLED` | `false` | `true` desliga a interface web |
+| `GEOSERVER_CONSOLE_DISABLED` | `false` | `true` desliga a interface web (maiúsculas e minúsculas tanto faz; outro valor impede o início). A REST continua; ver [Segurança da interface e dos dados](#segurança-da-interface-e-dos-dados) |
 | `GEOSERVER_CORS_ALLOWED_ORIGINS` | `*` | Origens permitidas no CORS: `*`, uma lista separada por vírgulas ou vazio (sem CORS). Ver [CORS](#cors) |
 | `GEOSERVER_CSRF_DISABLED` | `false` | `true` desliga a proteção contra CSRF da interface (maiúsculas e minúsculas tanto faz; outro valor impede o início) |
 | `GEOSERVER_CSRF_WHITELIST` | | Hosts aceitos pela proteção contra CSRF, separados por vírgula, sem esquema, porta ou caminho. Ver [Segurança da interface e dos dados](#segurança-da-interface-e-dos-dados) |
@@ -127,6 +127,14 @@ Atrás de um proxy reverso, o Tomcat vê o host interno, e os formulários da in
 
 **A interface não abre em `iframe` de outro site.** O GeoServer já responde com `X-Frame-Options: SAMEORIGIN` e `Content-Security-Policy: ... frame-ancestors 'self'` (na interface, na REST, no OWS e no GeoWebCache), então o navegador recusa mostrar a interface de administração dentro de uma página de outro site (proteção contra clickjacking). Só páginas do mesmo endereço podem enquadrá-la, o que a própria interface usa. Não é preciso nada na imagem nem no proxy; não remova esses cabeçalhos no proxy.
 
+**Interface desligada não desliga a administração.** Com `GEOSERVER_CONSOLE_DISABLED=true`, `/web` responde 404, mas a REST (`/rest`), a REST do GeoWebCache (`/gwc/rest`: seed, truncate) e o login (`/j_spring_security_check`) continuam aceitando as credenciais de administrador. Para fechar a REST, por exemplo num nó só de leitura, grave em `security/rest.properties` do diretório de dados uma regra com um papel que ninguém tem; ela vale para `/rest` e `/gwc/rest` (403, também para o administrador), sem afetar os serviços OWS:
+
+```properties
+/**;GET,HEAD,POST,DELETE,PUT,PATCH,OPTIONS=ROLE_REST_DISABLED
+```
+
+A opção `readOnly` do `cluster.properties` não serve para isso: ela só impede o nó de gravar as mudanças no próprio diretório de dados (para nós que compartilham um diretório), e a REST continua alterando a configuração em memória.
+
 **Regras de acesso aos dados.** Num diretório de dados vazio, o entrypoint cria `security/layers.properties` com as regras do diretório de dados padrão do GeoServer: qualquer um lê (`*.*.r=*`) e só administradores gravam (`*.*.w=GROUP_ADMIN,ADMIN`). Sem esse arquivo, o GeoServer não aplica regra nenhuma, e um pedido WFS-T anônimo pode inserir, alterar e apagar feições. Um diretório de dados existente não é alterado: se faltar o arquivo, o log mostra um aviso; crie as regras em *Security > Data* ou copie o arquivo acima.
 
 ## JMS Cluster
@@ -178,4 +186,4 @@ docker build --build-arg JAVA_MAJOR_VERSION=17 --build-arg GEOSERVER_VERSION=2.2
 | `GEOSERVER_DATA_DIR` | `/srv/geoserver/data` |
 | `MAVEN_IMAGE_TAG`, `TOMCAT_IMAGE_TAG`, `MAVEN_OPTS`, `GEOSERVER_GIT_URL` | ver o `Dockerfile` |
 
-O teste de fumaça (`.github/scripts/smoke-test.sh`) roda no CI antes da publicação: usuário da imagem, UID arbitrário com filesystem somente leitura, `user.name`/`user.home` da JVM (nss_wrapper), outro contexto, CORS, CSRF (lista, host do `PROXY_BASE_URL`, valores inválidos), cookie `SameSite=Lax`, contexto na raiz e valores inválidos de `GEOSERVER_CONTEXT_PATH`, `GEOWEBCACHE_CACHE_DIR` criado e valores inválidos, opções da JVM (heap pelo limite de memória, padrões mantidos com as variáveis do usuário, outro coletor), regras de acesso no diretório de dados vazio, `cluster.properties` montado (o aviso das variáveis `CLUSTER_CONFIG_*` e o `instanceName` pelo hostname), reinício, permissões do diretório de dados e a mensagem sem o volume em `conf/Catalina`.
+O teste de fumaça (`.github/scripts/smoke-test.sh`) roda no CI antes da publicação: usuário da imagem, UID arbitrário com filesystem somente leitura, `user.name`/`user.home` da JVM (nss_wrapper), outro contexto, CORS, CSRF (lista, host do `PROXY_BASE_URL`, valores inválidos), cookie `SameSite=Lax`, contexto na raiz e valores inválidos de `GEOSERVER_CONTEXT_PATH`, `GEOWEBCACHE_CACHE_DIR` criado e valores inválidos, `GEOSERVER_CONSOLE_DISABLED` sem diferença de maiúsculas, opções da JVM (heap pelo limite de memória, padrões mantidos com as variáveis do usuário, outro coletor), regras de acesso no diretório de dados vazio, `cluster.properties` montado (o aviso das variáveis `CLUSTER_CONFIG_*` e o `instanceName` pelo hostname), reinício, permissões do diretório de dados e a mensagem sem o volume em `conf/Catalina`.

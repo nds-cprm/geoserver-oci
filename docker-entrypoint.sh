@@ -221,12 +221,18 @@ then
     chmod 660 "$CLUSTER_CONFIG_PROPERTIES"
 fi
 
-# Geoserver Interface
-GEOSERVER_CONSOLE_DISABLED=${GEOSERVER_CONSOLE_DISABLED:-false}
-
+# Web console (/web). Disabled, it answers 404; REST (/rest, /gwc/rest) and the login endpoint keep
+# working with credentials: to close REST, use a rule in security/rest.properties (see the README)
+GEOSERVER_CONSOLE_DISABLED=$(printf '%s' "${GEOSERVER_CONSOLE_DISABLED:-false}" | tr '[:upper:]' '[:lower:]')
+if [[ "$GEOSERVER_CONSOLE_DISABLED" != "true" && "$GEOSERVER_CONSOLE_DISABLED" != "false" ]]
+then
+    echo "GEOSERVER_CONSOLE_DISABLED='$GEOSERVER_CONSOLE_DISABLED' is invalid: use true or false" >&2
+    exit 1
+fi
+GEOSERVER_OPTS="$GEOSERVER_OPTS -DGEOSERVER_CONSOLE_DISABLED=$GEOSERVER_CONSOLE_DISABLED"
 if [[ "$GEOSERVER_CONSOLE_DISABLED" == "true" ]]
 then
-    GEOSERVER_OPTS="$GEOSERVER_OPTS -DGEOSERVER_CONSOLE_DISABLED=${GEOSERVER_CONSOLE_DISABLED}"
+    echo "Web console disabled (REST stays available to administrators)"
 fi
 
 # CSRF protection of the web console (Wicket forms). GeoServer compares only the host of the Origin/Referer

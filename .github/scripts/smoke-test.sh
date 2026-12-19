@@ -22,6 +22,8 @@
 # 10. JVM options: with a memory limit the heap is 75% of it (the root context run starts the server
 #    so, with 1 CPU and G1 set explicitly), without a limit up to 4 GiB; options of the user are added after the image defaults (which
 #    are kept), a maximum heap of the user replaces the default, another collector drops G1 tuning.
+# 11. GEOSERVER_CONSOLE_DISABLED ignores case (TRUE disables the console: /web answers 404, REST
+#    still answers); another value aborts the start.
 set -eu
 
 IMAGE=${1:?usage: $0 <image>}
@@ -32,7 +34,7 @@ TIMEOUT=${TIMEOUT:-300}
 CLUSTER_SRC=$(mktemp -d)
 
 cleanup() {
-    "$DOCKER" rm -f "$NAME" "$NAME-default" "$NAME-novol" "$NAME-root" > /dev/null 2>&1 || :
+    "$DOCKER" rm -f "$NAME" "$NAME-default" "$NAME-novol" "$NAME-root" "$NAME-noconsole" > /dev/null 2>&1 || :
     rm -rf "$CLUSTER_SRC"
 }
 trap cleanup EXIT
@@ -47,7 +49,7 @@ cors_probe() {
 
 fail() {
     echo "FAIL: $*" >&2
-    for c in "$NAME" "$NAME-default" "$NAME-novol" "$NAME-root"; do
+    for c in "$NAME" "$NAME-default" "$NAME-novol" "$NAME-root" "$NAME-noconsole"; do
         "$DOCKER" logs "$c" 2>&1 | tail -20 >&2 || :
     done
     exit 1
@@ -284,5 +286,20 @@ echo "$o" | grep -q -- 'UseG1GC\|UseStringDeduplication\|InitiatingHeapOccupancy
 [ "$(echo "$o" | grep -n -- -Xmx1g | cut -d: -f1)" -gt "$(echo "$o" | grep -n -- -XX:SoftRefLRUPolicyMSPerMB | cut -d: -f1)" ] ||
     fail "options of the user should come after the image defaults: $o"
 echo "no limit: -Xmx4g; JAVA_OPTS, CATALINA_OPTS and GEOSERVER_OPTS added after the defaults; ParallelGC drops G1 tuning"
+
+echo "## GEOSERVER_CONSOLE_DISABLED: case ignored, invalid value aborts the start"
+"$DOCKER" run -d --name "$NAME-noconsole" -e GEOSERVER_CONSOLE_DISABLED=TRUE -e JAVA_OPTS="-Xms256m -Xmx1g" "$IMAGE" > /dev/null
+wait_http "$NAME-noconsole" "http://127.0.0.1:8080/geoserver/ows?service=WMS&version=1.3.0&request=GetCapabilities"
+code=$("$DOCKER" exec "$NAME-noconsole" curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/geoserver/web/)
+[ "$code" = 404 ] || fail "console should be disabled with TRUE: /web/ $code"
+code=$("$DOCKER" exec "$NAME-noconsole" curl -s -o /dev/null -w '%{http_code}' -u admin:geoserver \
+    http://127.0.0.1:8080/geoserver/rest/about/version.json)
+[ "$code" = 200 ] || fail "REST with the console disabled: $code"
+"$DOCKER" rm -f "$NAME-noconsole" > /dev/null
+if out=$("$DOCKER" run --rm -e GEOSERVER_CONSOLE_DISABLED=yes "$IMAGE" true 2>&1); then
+    fail "GEOSERVER_CONSOLE_DISABLED=yes should abort the start"
+fi
+echo "$out" | grep -q "GEOSERVER_CONSOLE_DISABLED=.* is invalid" || fail "no message about GEOSERVER_CONSOLE_DISABLED=yes: $out"
+echo "TRUE: /web/ 404, REST 200; yes: aborted with the message"
 
 echo OK
