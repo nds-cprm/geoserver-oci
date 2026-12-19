@@ -79,6 +79,7 @@ ENV CLUSTER_CONFIG_SOURCE_DIR=/etc/geoserver/cluster
 
 COPY templates/cors ./webapps.dist/geoserver/WEB-INF/templates/cors
 COPY templates/cluster ./webapps.dist/geoserver/WEB-INF/templates/cluster
+COPY templates/security ./webapps.dist/geoserver/WEB-INF/templates/security
 
 # Non-root: UID 1000 with group 0, so the image also runs with the arbitrary UID
 # of OpenShift (always in group 0). No user is created: UID 1000 is not in

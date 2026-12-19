@@ -11,6 +11,10 @@
 # 5. Read-only root filesystem without a volume on conf/Catalina: the start is aborted with a message.
 # 6. CORS: a preflight with Content-Type passes, an origin out of the list is refused, the default
 #    is "*", an empty value adds no filter and an invalid value aborts the start.
+# 7. CSRF and session: the session cookie is SameSite=Lax; an empty data dir gets the default data
+#    access rules (security/layers.properties); the whitelist is normalized and gets the host of
+#    PROXY_BASE_URL; GEOSERVER_CSRF_DISABLED ignores case; invalid values abort the start; a data dir
+#    without layers.properties gives a warning.
 set -eu
 
 IMAGE=${1:?usage: $0 <image>}
@@ -83,6 +87,8 @@ TMPFS="--tmpfs /tmp --tmpfs /usr/local/tomcat/logs --tmpfs /usr/local/tomcat/tem
     --tmpfs /srv/geoserver/data:mode=0770,gid=0 \
     -e GEOSERVER_CONTEXT_PATH=/geoserver-admin \
     -e GEOSERVER_CORS_ALLOWED_ORIGINS=https://example.org \
+    -e GEOSERVER_CSRF_WHITELIST=' example.org, www.example.org ' \
+    -e PROXY_BASE_URL=https://gs.example.org/geoserver-admin \
     -e HOME=/usr/local/tomcat/temp \
     -e JAVA_OPTS="-Xms256m -Xmx1g" \
     -v "$CLUSTER_SRC:/etc/geoserver/cluster:ro" \
@@ -107,6 +113,20 @@ r=$(cors_probe "$NAME" "$URL/ows?service=WMS&version=1.3.0&request=GetCapabiliti
 echo "CORS: preflight with Content-Type 200, origin out of the list 403"
 code=$("$DOCKER" exec "$NAME" curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/geoserver/web/)
 [ "$code" = 404 ] || fail "the default context /geoserver should not exist: $code"
+
+echo "## CSRF and session"
+cookie=$("$DOCKER" exec "$NAME" curl -s -o /dev/null -D - "$URL/web/" | tr -d '\r' | grep -i '^set-cookie: JSESSIONID=' || :)
+echo "$cookie" | grep -qi '; SameSite=Lax' || fail "session cookie without SameSite=Lax: '$cookie'"
+echo "$cookie"
+"$DOCKER" exec "$NAME" grep -qx '\*\.\*\.w=GROUP_ADMIN,ADMIN' /srv/geoserver/data/security/layers.properties ||
+    fail "security/layers.properties not created in the empty data dir"
+echo "security/layers.properties created"
+"$DOCKER" logs "$NAME" 2>&1 | grep -qx "CSRF: whitelist example.org,www.example.org,gs.example.org" ||
+    fail "CSRF whitelist (normalized, with the host of PROXY_BASE_URL)"
+"$DOCKER" exec "$NAME" sh -c 'tr "\0" "\n" < /proc/1/cmdline' |
+    grep -qx -- '-DGEOSERVER_CSRF_WHITELIST=example.org,www.example.org,gs.example.org' ||
+    fail "GEOSERVER_CSRF_WHITELIST not passed to the JVM"
+echo "CSRF: whitelist example.org,www.example.org,gs.example.org"
 
 echo "## cluster.properties from the mount, old variable ignored"
 "$DOCKER" exec "$NAME" grep -qx "instanceName=smoke-test" /srv/geoserver/data/cluster/cluster.properties ||
@@ -156,7 +176,8 @@ r=$(cors_probe "$NAME-default" "http://127.0.0.1:8080/geoserver/wms?service=WMS&
 [ "$r" = "200 *" ] || fail "default CORS (*): '$r'"
 echo "CORS default: any origin, Access-Control-Allow-Origin: *"
 modes=$("$DOCKER" exec "$NAME-default" sh -c \
-    'stat -c "%a %n" /srv/geoserver/data/global.xml /srv/geoserver/data/cluster/cluster.properties')
+    'stat -c "%a %n" /srv/geoserver/data/global.xml /srv/geoserver/data/cluster/cluster.properties \
+        /srv/geoserver/data/security/layers.properties')
 echo "$modes"
 echo "$modes" | awk '{ if (substr($1, 2, 1) !~ /[67]/) exit 1 }' || fail "data dir files not writable by the group"
 
@@ -178,5 +199,23 @@ if out=$("$DOCKER" run --rm -e GEOSERVER_CORS_ALLOWED_ORIGINS=https://example.or
 fi
 echo "$out" | grep -q "GEOSERVER_CORS_ALLOWED_ORIGINS=.* is invalid" || fail "no message about the invalid origin: $out"
 echo "empty: no filter; https://example.org/: aborted with the message"
+
+echo "## CSRF: case of GEOSERVER_CSRF_DISABLED, invalid values abort the start"
+out=$("$DOCKER" run --rm -e GEOSERVER_CSRF_DISABLED=TRUE "$IMAGE" true 2>&1) ||
+    fail "GEOSERVER_CSRF_DISABLED=TRUE should be accepted: $out"
+echo "$out" | grep -q "CSRF protection of the web console is disabled" || fail "no warning with CSRF disabled: $out"
+for v in GEOSERVER_CSRF_DISABLED=yes GEOSERVER_CSRF_WHITELIST=https://example.org GEOSERVER_CSRF_WHITELIST=example.org:8443; do
+    if out=$("$DOCKER" run --rm -e "$v" "$IMAGE" true 2>&1); then
+        fail "$v should abort the start"
+    fi
+    echo "$out" | grep -q "${v%%=*}=.* is invalid" || fail "no message about $v: $out"
+done
+echo "TRUE accepted with a warning; yes, a scheme and a port: aborted with the message"
+
+echo "## data dir without security/layers.properties: warning"
+out=$("$DOCKER" run --rm --entrypoint sh "$IMAGE" -c \
+    'echo "<global/>" > "$GEOSERVER_DATA_DIR/global.xml" && exec /docker-entrypoint.sh true' 2>&1) || :
+echo "$out" | grep -q "WARNING: .*security/layers.properties does not exist" || fail "no warning about layers.properties: $out"
+echo "warning about layers.properties"
 
 echo OK

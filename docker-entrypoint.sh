@@ -65,6 +65,13 @@ if [[ $(ls -A "$GEOSERVER_DATA_DIR" | wc -l) -eq 0 ]]
 then
     echo "GEOSERVER_DATA_DIR is empty. Now copying default config..."
     find ./webapps.dist/geoserver/data -maxdepth 1 -type f -name "*.xml" | xargs cp -vt $GEOSERVER_DATA_DIR
+    # Data access rules of GeoServer's default data dir: anyone reads, only administrators write. Without
+    # this file GeoServer applies no rule, and an anonymous WFS-T request can insert, change or delete features
+    mkdir -p "$GEOSERVER_DATA_DIR/security"
+    cp -v webapps.dist/geoserver/WEB-INF/templates/security/layers.properties "$GEOSERVER_DATA_DIR/security/"
+elif [[ ! -e "$GEOSERVER_DATA_DIR/security/layers.properties" ]]
+then
+    echo "WARNING: $GEOSERVER_DATA_DIR/security/layers.properties does not exist: GeoServer applies no data access rule, and anonymous users may write through WFS-T. Create the rules in Security > Data, or see the README" >&2
 fi
 
 # Tomcat context and web.xml, generated at every start from the pristine files of the image
@@ -169,13 +176,43 @@ then
     GEOSERVER_OPTS="$GEOSERVER_OPTS -DGEOSERVER_CONSOLE_DISABLED=${GEOSERVER_CONSOLE_DISABLED}"
 fi
 
-# CSRF Whitelist
-GEOSERVER_CSRF_DISABLED=${GEOSERVER_CSRF_DISABLED:-false}
-GEOSERVER_OPTS="$GEOSERVER_OPTS -DGEOSERVER_CSRF_DISABLED=${GEOSERVER_CSRF_DISABLED}"
-
-if [[ "$GEOSERVER_CSRF_DISABLED" == "false" && -n $GEOSERVER_CSRF_WHITELIST ]]
+# CSRF protection of the web console (Wicket forms). GeoServer compares only the host of the Origin/Referer
+# with the host of the request or with the whitelist (scheme and port ignored, subdomains accepted)
+GEOSERVER_CSRF_DISABLED=$(printf '%s' "${GEOSERVER_CSRF_DISABLED:-false}" | tr '[:upper:]' '[:lower:]')
+if [[ "$GEOSERVER_CSRF_DISABLED" != "true" && "$GEOSERVER_CSRF_DISABLED" != "false" ]]
 then
-    GEOSERVER_OPTS="$GEOSERVER_OPTS -DGEOSERVER_CSRF_WHITELIST=$GEOSERVER_CSRF_WHITELIST"
+    echo "GEOSERVER_CSRF_DISABLED='$GEOSERVER_CSRF_DISABLED' is invalid: use true or false" >&2
+    exit 1
+fi
+GEOSERVER_OPTS="$GEOSERVER_OPTS -DGEOSERVER_CSRF_DISABLED=$GEOSERVER_CSRF_DISABLED"
+
+if [[ "$GEOSERVER_CSRF_DISABLED" == "false" ]]
+then
+    CSRF_HOST_RE='[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?'
+    CSRF_WHITELIST=$(printf '%s' "$GEOSERVER_CSRF_WHITELIST" | tr -d '[:space:]')
+    if [[ -n "$CSRF_WHITELIST" && ! "$CSRF_WHITELIST" =~ ^$CSRF_HOST_RE(,$CSRF_HOST_RE)*$ ]]
+    then
+        echo "GEOSERVER_CSRF_WHITELIST='$GEOSERVER_CSRF_WHITELIST' is invalid: use host names separated by commas (no scheme, port or path), e.g. example.org,www.example.org" >&2
+        exit 1
+    fi
+    # Behind a proxy with TLS the Origin (https://host) does not match the request Tomcat sees, so the
+    # public host of PROXY_BASE_URL is accepted too (a template with ${...} has no fixed host and is skipped)
+    if [[ "$PROXY_BASE_URL" =~ ^https?://($CSRF_HOST_RE)(:[0-9]+)?(/|$) ]]
+    then
+        CSRF_PROXY_HOST=${BASH_REMATCH[1]}
+        if [[ ",$CSRF_WHITELIST," != *",$CSRF_PROXY_HOST,"* ]]
+        then
+            CSRF_WHITELIST=${CSRF_WHITELIST:+$CSRF_WHITELIST,}$CSRF_PROXY_HOST
+        fi
+    fi
+    if [[ -n "$CSRF_WHITELIST" ]]
+    then
+        GEOSERVER_OPTS="$GEOSERVER_OPTS -DGEOSERVER_CSRF_WHITELIST=$CSRF_WHITELIST"
+        echo "CSRF: whitelist $CSRF_WHITELIST"
+    fi
+    unset CSRF_HOST_RE CSRF_WHITELIST CSRF_PROXY_HOST
+else
+    echo "WARNING: CSRF protection of the web console is disabled (GEOSERVER_CSRF_DISABLED=true)" >&2
 fi
 
 # Marlin Rendering Engine
@@ -214,6 +251,6 @@ export CATALINA_OPTS="${CATALINA_OPTS} ${GEOSERVER_OPTS} -Duser.home=${HOME}"
 _CONTEXT_NAME=${GEOSERVER_CONTEXT_PATH#/}
 _CONTEXT_FILE=$CATALINA_RUNTIME_DIR/localhost/${_CONTEXT_NAME//\//#}.xml
 find "$CATALINA_RUNTIME_DIR/localhost" -maxdepth 1 -name '*.xml' -delete
-echo "<Context docBase=\"$CATALINA_HOME/webapps.dist/geoserver\" altDDName=\"$GEOSERVER_WEB_XML\" />" > "$_CONTEXT_FILE"
+echo "<Context docBase=\"$CATALINA_HOME/webapps.dist/geoserver\" altDDName=\"$GEOSERVER_WEB_XML\"><CookieProcessor sameSiteCookies=\"lax\" /></Context>" > "$_CONTEXT_FILE"
 
 exec "$@"

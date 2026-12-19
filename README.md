@@ -69,12 +69,13 @@ Sem o volume em `conf/Catalina`, o container para com uma mensagem que aponta o 
 | `JAVA_OPTS` | `-server -Djava.awt.headless=true -Xms2G -Xmx4G` | Opções da JVM. Ajuste o heap ao limite de memória do container |
 | `CATALINA_OPTS` | opções do G1 (`-XX:+UseG1GC`...) | Opções do Tomcat |
 | `GEOSERVER_OPTS` | `forceXY`, `shapefile.datetime`, `login.autocomplete=off`, `oracle.jdbc.timezoneAsRegion=false` | Propriedades do GeoServer; o entrypoint acrescenta as das variáveis abaixo |
-| `GEOSERVER_DATA_DIR` | `/srv/geoserver/data` | Diretório de dados. Se estiver vazio, recebe a configuração inicial da imagem |
+| `GEOSERVER_DATA_DIR` | `/srv/geoserver/data` | Diretório de dados. Se estiver vazio, recebe a configuração inicial da imagem e as regras de acesso padrão (ver [Segurança da interface e dos dados](#segurança-da-interface-e-dos-dados)) |
 | `GEOSERVER_CONTEXT_PATH` | `/geoserver` | Caminho da aplicação (`/a/b` também funciona) |
 | `GEOSERVER_CONSOLE_DISABLED` | `false` | `true` desliga a interface web |
 | `GEOSERVER_CORS_ALLOWED_ORIGINS` | `*` | Origens permitidas no CORS: `*`, uma lista separada por vírgulas ou vazio (sem CORS). Ver [CORS](#cors) |
-| `GEOSERVER_CSRF_DISABLED` | `false` | `true` desliga a proteção contra CSRF |
-| `GEOSERVER_CSRF_WHITELIST` | | Domínios aceitos pela proteção contra CSRF (separados por vírgula) |
+| `GEOSERVER_CSRF_DISABLED` | `false` | `true` desliga a proteção contra CSRF da interface (maiúsculas e minúsculas tanto faz; outro valor impede o início) |
+| `GEOSERVER_CSRF_WHITELIST` | | Hosts aceitos pela proteção contra CSRF, separados por vírgula, sem esquema, porta ou caminho. Ver [Segurança da interface e dos dados](#segurança-da-interface-e-dos-dados) |
+| `PROXY_BASE_URL` | | Endereço público do GeoServer (lido pelo próprio GeoServer). O host entra na lista do CSRF |
 | `GEOSERVER_DISABLE_MARLIN` | `false` | `true` desliga o renderizador Marlin |
 | `GEOWEBCACHE_CACHE_DIR` | | Diretório do cache do GeoWebCache (precisa existir e ser gravável) |
 | `GEOSERVER_APPSCHEMA_PROPERTIES_FILE` | | Arquivo de propriedades do App-Schema |
@@ -98,6 +99,16 @@ Cada origem é `http(s)://host[:porta]`, sem caminho nem barra no fim; espaços 
 O filtro libera os métodos `GET`, `POST`, `HEAD` e `OPTIONS` e os cabeçalhos `Origin`, `Accept`, `X-Requested-With` e `Content-Type` (o POST com XML ou JSON do WFS-T, do WPS e da OGC API funciona), e nunca libera credenciais: cookies e usuário e senha não valem em leituras de outros sites. `PUT` e `DELETE` ficam de fora, porque só a API REST os usa, e a segurança do GeoServer recusa o preflight dela antes do filtro.
 
 Atrás de um proxy com TLS (Ingress, nginx), o Tomcat recebe HTTP e trata a interface aberta em `https://` como outra origem. Com uma lista, inclua nela o endereço público do GeoServer, ou os formulários da interface recebem 403. Com `*` ou vazio, não é preciso.
+
+## Segurança da interface e dos dados
+
+**Proteção contra CSRF.** O GeoServer recusa (400, `Origin does not correspond to request`) um formulário da interface web cujo `Origin` ou `Referer` não tenha o mesmo host do pedido nem um host da lista `GEOSERVER_CSRF_WHITELIST`. A comparação usa só o host: esquema e porta não contam, e subdomínios de um item da lista também passam (`exemplo.gov.br` aceita `geo.exemplo.gov.br`, mas não `outroexemplo.gov.br`). Por isso, a lista recebe só nomes de host (`geo.exemplo.gov.br,www.exemplo.gov.br`); espaços são ignorados, e um item com esquema, porta ou caminho impede o início do container, com uma mensagem (um item assim nunca casaria).
+
+Atrás de um proxy reverso, o Tomcat vê o host interno, e os formulários da interface recebem 400. Informe o endereço público em `PROXY_BASE_URL` (`https://geo.exemplo.gov.br/geoserver`): o entrypoint acrescenta o host dele à lista (um `PROXY_BASE_URL` com `${...}`, que muda a cada pedido, é ignorado aqui). Ou ponha o host público na lista. `GEOSERVER_CSRF_DISABLED=true` desliga a proteção e deixa um aviso no log.
+
+**Cookie de sessão `SameSite=Lax`.** O contexto do Tomcat gerado pelo entrypoint marca os cookies com `SameSite=Lax`. O navegador não manda a sessão da interface em pedidos POST vindos de outros sites, então uma página de fora não consegue usar a sessão de um administrador para gravar pela REST, pelo WFS-T ou pelo GeoWebCache (a proteção contra CSRF só cobre os formulários da interface). Links e GETs de outros sites continuam levando o cookie. Uma interface aberta dentro de um `iframe` de outro site perde a sessão.
+
+**Regras de acesso aos dados.** Num diretório de dados vazio, o entrypoint cria `security/layers.properties` com as regras do diretório de dados padrão do GeoServer: qualquer um lê (`*.*.r=*`) e só administradores gravam (`*.*.w=GROUP_ADMIN,ADMIN`). Sem esse arquivo, o GeoServer não aplica regra nenhuma, e um pedido WFS-T anônimo pode inserir, alterar e apagar feições. Um diretório de dados existente não é alterado: se faltar o arquivo, o log mostra um aviso; crie as regras em *Security > Data* ou copie o arquivo acima.
 
 ## JMS Cluster
 
@@ -148,4 +159,4 @@ docker build --build-arg JAVA_MAJOR_VERSION=17 --build-arg GEOSERVER_VERSION=2.2
 | `GEOSERVER_DATA_DIR` | `/srv/geoserver/data` |
 | `MAVEN_IMAGE_TAG`, `TOMCAT_IMAGE_TAG`, `MAVEN_OPTS`, `GEOSERVER_GIT_URL` | ver o `Dockerfile` |
 
-O teste de fumaça (`.github/scripts/smoke-test.sh`) roda no CI antes da publicação: usuário da imagem, UID arbitrário com filesystem somente leitura, `user.name`/`user.home` da JVM (nss_wrapper), outro contexto, CORS, `cluster.properties` montado (o aviso das variáveis `CLUSTER_CONFIG_*` e o `instanceName` pelo hostname), reinício, permissões do diretório de dados e a mensagem sem o volume em `conf/Catalina`.
+O teste de fumaça (`.github/scripts/smoke-test.sh`) roda no CI antes da publicação: usuário da imagem, UID arbitrário com filesystem somente leitura, `user.name`/`user.home` da JVM (nss_wrapper), outro contexto, CORS, CSRF (lista, host do `PROXY_BASE_URL`, valores inválidos), cookie `SameSite=Lax`, regras de acesso no diretório de dados vazio, `cluster.properties` montado (o aviso das variáveis `CLUSTER_CONFIG_*` e o `instanceName` pelo hostname), reinício, permissões do diretório de dados e a mensagem sem o volume em `conf/Catalina`.
