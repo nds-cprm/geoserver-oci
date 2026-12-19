@@ -115,10 +115,21 @@ n=$("$DOCKER" exec "$NAME" sh -c 'ls /usr/local/tomcat/conf/Catalina/localhost' 
 [ "$n" = "geoserver-admin.xml " ] || fail "contexts after restart: $n"
 echo "contexts: $n"
 
-echo "## image user, no volumes: data dir writable by the group"
-"$DOCKER" run -d --name "$NAME-default" -e JAVA_OPTS="-Xms256m -Xmx1g" "$IMAGE" > /dev/null
+echo "## image user, no volumes: data dir writable by the group; cluster.properties without instanceName"
+# without instanceName, the host name (the pod name in a StatefulSet) keeps the broker queue stable
+mkdir "$CLUSTER_SRC/noname"
+grep -v '^instanceName=' "$CLUSTER_SRC/cluster.properties" > "$CLUSTER_SRC/noname/cluster.properties"
+chmod 755 "$CLUSTER_SRC/noname"
+chmod 644 "$CLUSTER_SRC/noname/cluster.properties"
+"$DOCKER" run -d --name "$NAME-default" --hostname gs-node-0 -e JAVA_OPTS="-Xms256m -Xmx1g" \
+    -v "$CLUSTER_SRC/noname:/etc/geoserver/cluster:ro" "$IMAGE" > /dev/null
 wait_http "$NAME-default" http://127.0.0.1:8080/geoserver/web/
 [ "$("$DOCKER" exec "$NAME-default" id -u)" = 1000 ] || fail "not running as UID 1000"
+n=$("$DOCKER" exec "$NAME-default" grep -c '^instanceName=' /srv/geoserver/data/cluster/cluster.properties)
+[ "$n" = 1 ] || fail "$n instanceName lines in cluster.properties"
+"$DOCKER" exec "$NAME-default" grep -qx "instanceName=gs-node-0" /srv/geoserver/data/cluster/cluster.properties ||
+    fail "instanceName is not the host name"
+echo "instanceName=gs-node-0 (host name)"
 props=$(java_user "$NAME-default")
 echo "$props"
 echo "$props" | grep -q "user.name = geoserver" || fail "user.name of the image user (nss_wrapper)"

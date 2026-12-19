@@ -109,8 +109,9 @@ group=geoserver-cluster
 docker run -d -v ./slave:/etc/geoserver/cluster:ro ndscprm/geoserver:2.28.6-java17
 ```
 
-* **`instanceName` precisa ser único por nó.** Ele dá nome à fila do nó no broker (`Consumer.<instanceName>.VirtualTopic.geoserver`), então dois nós com o mesmo nome dividem a fila, e cada mensagem chega a um só (testado: um slave nunca recebeu nada). Não ponha `instanceName` num arquivo usado por várias réplicas; sem a chave, a extensão sorteia um UUID a cada início.
-* Com o UUID sorteado, a fila do nó anterior fica no broker sem consumidor depois de cada reinício e continua recebendo mensagens. Remova as filas `Consumer.*.VirtualTopic.geoserver` sem consumidor pelo console do ActiveMQ, ou configure a limpeza no broker.
+* **`instanceName` é o nome da fila do nó no broker** (`Consumer.<instanceName>.VirtualTopic.geoserver`). Sem a chave no arquivo montado, o entrypoint usa o hostname do container (no Kubernetes, o nome do pod: estável nos slaves de um StatefulSet). Assim, um slave reiniciado volta para a mesma fila e consome o que chegou enquanto estava fora, em vez de deixar uma fila sem consumidor acumulando mensagens no broker (o que acontecia quando a extensão sorteava um UUID a cada início). No `docker run`/compose, fixe o `--hostname`/`hostname:` de cada nó.
+* Nunca repita o `instanceName` em dois nós: eles dividem a fila, e cada mensagem chega a um só. Por isso, não ponha a chave num arquivo usado por várias réplicas.
+* Um nó removido de vez (por exemplo, réplica a menos no StatefulSet) deixa a fila dele no broker acumulando mensagens até voltar. Se não for voltar, apague a fila pelo console do ActiveMQ.
 
 Limitações conhecidas:
 
@@ -142,4 +143,4 @@ docker build --build-arg JAVA_MAJOR_VERSION=17 --build-arg GEOSERVER_VERSION=2.2
 | `GEOSERVER_DATA_DIR` | `/srv/geoserver/data` |
 | `MAVEN_IMAGE_TAG`, `TOMCAT_IMAGE_TAG`, `MAVEN_OPTS`, `GEOSERVER_GIT_URL` | ver o `Dockerfile` |
 
-O teste de fumaça (`.github/scripts/smoke-test.sh`) roda no CI antes da publicação: usuário da imagem, UID arbitrário com filesystem somente leitura, `user.name`/`user.home` da JVM (nss_wrapper), outro contexto, CORS, `cluster.properties` montado (e o aviso das variáveis `CLUSTER_CONFIG_*`), reinício, permissões do diretório de dados e a mensagem sem o volume em `conf/Catalina`.
+O teste de fumaça (`.github/scripts/smoke-test.sh`) roda no CI antes da publicação: usuário da imagem, UID arbitrário com filesystem somente leitura, `user.name`/`user.home` da JVM (nss_wrapper), outro contexto, CORS, `cluster.properties` montado (o aviso das variáveis `CLUSTER_CONFIG_*` e o `instanceName` pelo hostname), reinício, permissões do diretório de dados e a mensagem sem o volume em `conf/Catalina`.

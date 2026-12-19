@@ -125,6 +125,16 @@ then
     done < <(find -L "$CLUSTER_CONFIG_SOURCE_DIR" -mindepth 1 -maxdepth 1 -type f ! -name '.*' -print0)
     unset _src _dst
     echo "JMS cluster: configuration copied from $CLUSTER_CONFIG_SOURCE_DIR to $CLUSTER_CONFIG_DIR"
+    # instanceName names the queue of the node in the broker (Consumer.<instanceName>.VirtualTopic...).
+    # Without it, the extension draws a new UUID at every start and the queue of the previous start
+    # stays in the broker without consumer, piling up messages. The mounted file is shared by all
+    # replicas, so the stable name comes from the host name (pod name in a StatefulSet)
+    if [[ -f "$CLUSTER_CONFIG_PROPERTIES" ]] && ! grep -qE '^[[:space:]]*instanceName[[:space:]]*[=:]' "$CLUSTER_CONFIG_PROPERTIES"
+    then
+        [[ -n "$(tail -c1 "$CLUSTER_CONFIG_PROPERTIES")" ]] && echo >> "$CLUSTER_CONFIG_PROPERTIES"
+        echo "instanceName=${HOSTNAME:-$(cat /proc/sys/kernel/hostname)}" >> "$CLUSTER_CONFIG_PROPERTIES"
+        echo "JMS cluster: instanceName set to the host name ${HOSTNAME:-$(cat /proc/sys/kernel/hostname)}"
+    fi
 elif [[ ! -f "$CLUSTER_CONFIG_PROPERTIES" ]]
 then
     cp webapps.dist/geoserver/WEB-INF/templates/cluster/cluster.properties "$CLUSTER_CONFIG_PROPERTIES"
