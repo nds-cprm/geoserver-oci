@@ -15,6 +15,8 @@
 #    access rules (security/layers.properties); the whitelist is normalized and gets the host of
 #    PROXY_BASE_URL; GEOSERVER_CSRF_DISABLED ignores case; invalid values abort the start; a data dir
 #    without layers.properties gives a warning.
+# 8. Context path: "/" serves on the root context (ROOT.xml); a value Tomcat would serve on another
+#    path ("/ROOT", "#") or with an invalid segment aborts the start.
 set -eu
 
 IMAGE=${1:?usage: $0 <image>}
@@ -25,7 +27,7 @@ TIMEOUT=${TIMEOUT:-300}
 CLUSTER_SRC=$(mktemp -d)
 
 cleanup() {
-    "$DOCKER" rm -f "$NAME" "$NAME-default" "$NAME-novol" > /dev/null 2>&1 || :
+    "$DOCKER" rm -f "$NAME" "$NAME-default" "$NAME-novol" "$NAME-root" > /dev/null 2>&1 || :
     rm -rf "$CLUSTER_SRC"
 }
 trap cleanup EXIT
@@ -40,7 +42,7 @@ cors_probe() {
 
 fail() {
     echo "FAIL: $*" >&2
-    for c in "$NAME" "$NAME-default" "$NAME-novol"; do
+    for c in "$NAME" "$NAME-default" "$NAME-novol" "$NAME-root"; do
         "$DOCKER" logs "$c" 2>&1 | tail -20 >&2 || :
     done
     exit 1
@@ -217,5 +219,20 @@ out=$("$DOCKER" run --rm --entrypoint sh "$IMAGE" -c \
     'echo "<global/>" > "$GEOSERVER_DATA_DIR/global.xml" && exec /docker-entrypoint.sh true' 2>&1) || :
 echo "$out" | grep -q "WARNING: .*security/layers.properties does not exist" || fail "no warning about layers.properties: $out"
 echo "warning about layers.properties"
+
+echo "## context path: root, invalid values abort the start"
+"$DOCKER" run -d --name "$NAME-root" -e GEOSERVER_CONTEXT_PATH=/ -e JAVA_OPTS="-Xms256m -Xmx1g" "$IMAGE" > /dev/null
+wait_http "$NAME-root" http://127.0.0.1:8080/web/
+n=$("$DOCKER" exec "$NAME-root" ls -A /usr/local/tomcat/conf/Catalina/localhost | tr '\n' ' ')
+[ "$n" = "ROOT.xml " ] || fail "root context file: $n"
+"$DOCKER" rm -f "$NAME-root" > /dev/null
+echo "/: served on the root context (ROOT.xml)"
+for v in /ROOT '/geo#x' /a//b /a/../b '/geo server'; do
+    if out=$("$DOCKER" run --rm -e "GEOSERVER_CONTEXT_PATH=$v" "$IMAGE" true 2>&1); then
+        fail "GEOSERVER_CONTEXT_PATH=$v should abort the start"
+    fi
+    echo "$out" | grep -q "GEOSERVER_CONTEXT_PATH=.* is invalid" || fail "no message about GEOSERVER_CONTEXT_PATH=$v: $out"
+done
+echo "/ROOT, #, //, .. and a space: aborted with the message"
 
 echo OK

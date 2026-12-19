@@ -7,6 +7,23 @@ set -ef -o pipefail
 export UMASK=${UMASK:-0007}
 umask "$UMASK"
 
+# Context path (GEOSERVER_CONTEXT_PATH), checked before anything is written. Empty or "/" is the root
+# context; trailing slashes are dropped and a missing leading slash is added. Each segment has only
+# letters, digits and . _ ~ - ("." and ".." are refused). Tomcat names the context file after the
+# path ("/a/b" -> a#b.xml, root -> ROOT.xml), so "#" would turn into "/", "##" into a version and
+# "/ROOT" into the root context: refused, instead of serving on a path other than the one asked for
+_CONTEXT_PATH=$GEOSERVER_CONTEXT_PATH
+while [[ "$_CONTEXT_PATH" == */ ]]; do _CONTEXT_PATH=${_CONTEXT_PATH%/}; done
+if [[ -n "$_CONTEXT_PATH" && "$_CONTEXT_PATH" != /* ]]; then _CONTEXT_PATH=/$_CONTEXT_PATH; fi
+if [[ -n "$_CONTEXT_PATH" ]] && { [[ ! "$_CONTEXT_PATH" =~ ^(/[A-Za-z0-9._~-]+)+$ ]] ||
+    [[ "$_CONTEXT_PATH" =~ /\.\.?(/|$) ]] || [[ "$_CONTEXT_PATH" == /ROOT ]]; }
+then
+    echo "GEOSERVER_CONTEXT_PATH='$GEOSERVER_CONTEXT_PATH' is invalid: use / (root) or /segment[/segment...]," \
+        "each segment with letters, digits and . _ ~ - only (not . or .., and not /ROOT)" >&2
+    exit 1
+fi
+echo "Context path: ${_CONTEXT_PATH:-/}"
+
 # HOME (image default /tmp) is the home of any UID. The JVM ignores it and reads the passwd entry:
 # it gets user.home through -Duser.home (below, with CATALINA_OPTS)
 if [[ -z "$HOME" || "$HOME" == "/" ]]; then
@@ -246,9 +263,11 @@ fi
 # user.home from HOME (last, so it wins over a user.home in the options)
 export CATALINA_OPTS="${CATALINA_OPTS} ${GEOSERVER_OPTS} -Duser.home=${HOME}"
 
-# Tomcat context (path from GEOSERVER_CONTEXT_PATH, "/a/b" -> a#b.xml), rewritten at every start; a
-# context left by an earlier start with another path is removed (the volume may outlive the container)
-_CONTEXT_NAME=${GEOSERVER_CONTEXT_PATH#/}
+# Tomcat context (path checked at the top, "/a/b" -> a#b.xml, root -> ROOT.xml), rewritten at every
+# start; a context left by an earlier start with another path is removed (the volume may outlive the
+# container)
+_CONTEXT_NAME=${_CONTEXT_PATH#/}
+_CONTEXT_NAME=${_CONTEXT_NAME:-ROOT}
 _CONTEXT_FILE=$CATALINA_RUNTIME_DIR/localhost/${_CONTEXT_NAME//\//#}.xml
 find "$CATALINA_RUNTIME_DIR/localhost" -maxdepth 1 -name '*.xml' -delete
 echo "<Context docBase=\"$CATALINA_HOME/webapps.dist/geoserver\" altDDName=\"$GEOSERVER_WEB_XML\"><CookieProcessor sameSiteCookies=\"lax\" /></Context>" > "$_CONTEXT_FILE"
