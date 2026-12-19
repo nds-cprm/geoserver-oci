@@ -11,7 +11,7 @@ FROM docker.io/library/maven:${MAVEN_IMAGE_TAG} AS builder
 ARG GEOSERVER_VERSION
 ARG GEOSERVER_GIT_URL=https://github.com/geoserver/geoserver.git
 ARG MAVEN_OPTS="-Xmx512M"
-ARG GEOSERVER_EXTENSIONS=oracle,sqlserver,excel,app-schema,importer,jms-cluster,backup-restore,control-flow,elasticsearch,wps,wps-download
+ARG GEOSERVER_EXTENSIONS=oracle,sqlserver,excel,app-schema,importer,jms-cluster,backup-restore,control-flow,elasticsearch,wps,wps-download,feature-pregeneralized
 
 ENV MAVEN_OPTS=${MAVEN_OPTS}
 
@@ -28,7 +28,16 @@ VOLUME ["/root/.m2"]
 
 WORKDIR /root/geoserver/src
 
-RUN mvn -DskipTests clean install \
+# Each extension must be a profile of the WAR (web/app/pom.xml), checked before the build: Maven only
+# warns about an unknown profile, and a misspelled extension would be left out silently
+RUN missing=""; \
+    for p in $(echo "$GEOSERVER_EXTENSIONS" | tr ',' ' '); do \
+        grep -q "<id>$p</id>" web/app/pom.xml || missing="$missing $p"; \
+    done; \
+    if [ -n "$missing" ]; then \
+        echo "GEOSERVER_EXTENSIONS: not a profile of web/app/pom.xml in GeoServer $GEOSERVER_VERSION:$missing" >&2; exit 1; \
+    fi; \
+    mvn -DskipTests clean install \
         -P $GEOSERVER_EXTENSIONS | tee install.log && \
     mv install.log ./web/app/target/geoserver/install.log
 

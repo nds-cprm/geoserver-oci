@@ -198,7 +198,7 @@ docker build --build-arg JAVA_MAJOR_VERSION=17 --build-arg GEOSERVER_VERSION=2.2
 | --- | --- |
 | `JAVA_MAJOR_VERSION` | `11` |
 | `GEOSERVER_VERSION` | ver o `Dockerfile` |
-| `GEOSERVER_EXTENSIONS` | `oracle,sqlserver,excel,app-schema,importer,jms-cluster,backup-restore,control-flow,elasticsearch,wps,wps-download` |
+| `GEOSERVER_EXTENSIONS` | `oracle,sqlserver,excel,app-schema,importer,jms-cluster,backup-restore,control-flow,elasticsearch,wps,wps-download,feature-pregeneralized` |
 | `GEOSERVER_DATA_DIR` | `/srv/geoserver/data` |
 | `MAVEN_IMAGE_TAG`, `TOMCAT_IMAGE_TAG`, `MAVEN_OPTS`, `GEOSERVER_GIT_URL` | ver o `Dockerfile` |
 
