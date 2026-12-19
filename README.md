@@ -12,7 +12,7 @@ Publicadas em `docker.io/ndscprm/geoserver` pelos workflows do repositório, par
 | --- | --- | --- |
 | `<versão>-java<N>` | `2.28.6-java17` | Versão do GeoServer com o Java 11 ou 17. Republicada a cada build |
 | `<versão>-java<N>-<AAAAMMDD-HHmmss>` | `2.28.6-java17-20261204-033710` | Um build específico, que não muda |
-| `<versão>` | `2.28.6` | A mesma imagem da última tag `-java<N>` publicada para essa versão |
+| `<versão>` | `2.28.6` | A mesma imagem de `<versão>-java17`; nas versões que só existem com Java 11 (2.24.2, 2.26.4), a de `-java11` |
 
 ## Uso
 
@@ -87,27 +87,16 @@ Sem o volume em `conf/Catalina`, o container para com uma mensagem que aponta o 
 
 A imagem traz a extensão [JMS Cluster](https://docs.geoserver.org/main/en/user/community/jms-cluster/index.html), configurada por arquivo. Monte o `cluster.properties` (de um ConfigMap ou Secret) em `/etc/geoserver/cluster` (`CLUSTER_CONFIG_SOURCE_DIR`). A cada início, o entrypoint copia os arquivos desse diretório (também `broker.xml` e outros, se houver) para `CLUSTER_CONFIG_DIR`, que precisa ser gravável, porque o GeoServer reescreve o arquivo. Sem nada montado, a imagem cria em `CLUSTER_CONFIG_DIR`, se ainda não existir, um `cluster.properties` com o cluster desligado. As antigas variáveis `CLUSTER_CONFIG_*` (por exemplo `CLUSTER_CONFIG_TOGGLE_MASTER`) não são mais lidas: o log avisa que foram ignoradas.
 
-Exemplo de slave:
-
-```properties
-toggleMaster=false
-toggleSlave=true
-readOnly=disabled
-durable=false
-embeddedBroker=disabled
-brokerURL=tcp://activemq:61616
-topicName=VirtualTopic.geoserver
-connection=enabled
-connection.retry=10
-connection.maxwait=500
-xbeanURL=./broker.xml
-embeddedBrokerProperties=embedded-broker.properties
-group=geoserver-cluster
-```
+Exemplos prontos em [`conf/cluster/master`](conf/cluster/master/cluster.properties) e [`conf/cluster/slave`](conf/cluster/slave/cluster.properties) (broker em `tcp://activemq:61616`):
 
 ```bash
-docker run -d -v ./slave:/etc/geoserver/cluster:ro ndscprm/geoserver:2.28.6-java17
+docker run -d --name gs-master --hostname gs-master \
+  -v ./conf/cluster/master:/etc/geoserver/cluster:ro ndscprm/geoserver:2.28.6-java17
+docker run -d --name gs-slave-0 --hostname gs-slave-0 \
+  -v ./conf/cluster/slave:/etc/geoserver/cluster:ro ndscprm/geoserver:2.28.6-java17
 ```
+
+O master e os slaves precisam ver o mesmo diretório de dados (ou o slave recebe uma cópia do master ao subir), e o broker precisa estar no ar antes dos nós.
 
 * **`instanceName` é o nome da fila do nó no broker** (`Consumer.<instanceName>.VirtualTopic.geoserver`). Sem a chave no arquivo montado, o entrypoint usa o hostname do container (no Kubernetes, o nome do pod: estável nos slaves de um StatefulSet). Assim, um slave reiniciado volta para a mesma fila e consome o que chegou enquanto estava fora, em vez de deixar uma fila sem consumidor acumulando mensagens no broker (o que acontecia quando a extensão sorteava um UUID a cada início). No `docker run`/compose, fixe o `--hostname`/`hostname:` de cada nó.
 * Nunca repita o `instanceName` em dois nós: eles dividem a fila, e cada mensagem chega a um só. Por isso, não ponha a chave num arquivo usado por várias réplicas.
