@@ -19,6 +19,9 @@
 #    path ("/ROOT", "#") or with an invalid segment aborts the start.
 # 9. GEOWEBCACHE_CACHE_DIR: a missing directory is created (tiles land there, writable by the group);
 #    a relative path, a path with a space or a directory without write permission aborts the start.
+# 10. JVM options: with a memory limit the heap is 75% of it (the root context run starts the server
+#    so, with 1 CPU and G1 set explicitly), without a limit up to 4 GiB; options of the user are added after the image defaults (which
+#    are kept), a maximum heap of the user replaces the default, another collector drops G1 tuning.
 set -eu
 
 IMAGE=${1:?usage: $0 <image>}
@@ -231,12 +234,18 @@ echo "$out" | grep -q "WARNING: .*security/layers.properties does not exist" || 
 echo "warning about layers.properties"
 
 echo "## context path: root, invalid values abort the start"
-"$DOCKER" run -d --name "$NAME-root" -e GEOSERVER_CONTEXT_PATH=/ -e JAVA_OPTS="-Xms256m -Xmx1g" "$IMAGE" > /dev/null
+"$DOCKER" run -d --name "$NAME-root" --memory 2g --cpus 1 -e GEOSERVER_CONTEXT_PATH=/ "$IMAGE" > /dev/null
 wait_http "$NAME-root" http://127.0.0.1:8080/web/
+"$DOCKER" exec "$NAME-root" sh -c 'tr "\0" "\n" < /proc/1/cmdline' | grep -qx -- -XX:MaxRAMPercentage=75 ||
+    fail "server started without -XX:MaxRAMPercentage=75 under a memory limit"
+"$DOCKER" exec "$NAME-root" sh -c 'tr "\0" "\n" < /proc/1/cmdline' | grep -qx -- -XX:+UseG1GC ||
+    fail "server started without -XX:+UseG1GC with 1 CPU"
+"$DOCKER" logs "$NAME-root" 2>&1 | grep -q "JVM heap: 75% of the container memory limit (2048 MiB)" ||
+    fail "no log line about the heap under a memory limit"
 n=$("$DOCKER" exec "$NAME-root" ls -A /usr/local/tomcat/conf/Catalina/localhost | tr '\n' ' ')
 [ "$n" = "ROOT.xml " ] || fail "root context file: $n"
 "$DOCKER" rm -f "$NAME-root" > /dev/null
-echo "/: served on the root context (ROOT.xml)"
+echo "/: served on the root context (ROOT.xml); heap 75% of the 2 GiB limit, G1 with 1 CPU"
 for v in /ROOT '/geo#x' /a//b /a/../b '/geo server'; do
     if out=$("$DOCKER" run --rm -e "GEOSERVER_CONTEXT_PATH=$v" "$IMAGE" true 2>&1); then
         fail "GEOSERVER_CONTEXT_PATH=$v should abort the start"
@@ -254,5 +263,26 @@ for v in gwc '/srv/geoserver/my cache' /usr/local/tomcat/gwc; do
         fail "no message about GEOWEBCACHE_CACHE_DIR=$v: $out"
 done
 echo "relative, with a space and not writable: aborted with the message"
+
+echo "## JVM options: defaults kept, options of the user added after them"
+# CATALINA_OPTS as the entrypoint hands it to catalina.sh (the command runs after the entrypoint)
+opts() {
+    "$DOCKER" run --rm "$@" "$IMAGE" sh -c 'printf "%s\n" $CATALINA_OPTS; echo "JAVA_OPTS=[$JAVA_OPTS]"'
+}
+o=$(opts)
+echo "$o" | grep -qx -- -Xmx4g || fail "no -Xmx4g without a memory limit: $o"
+echo "$o" | grep -qx -- -XX:+UseG1GC || fail "-XX:+UseG1GC missing (Java picks Serial with 1 CPU): $o"
+echo "$o" | grep -qx -- -XX:+UseStringDeduplication || fail "G1 tuning missing: $o"
+echo "$o" | grep -qx -- -XX:+ExitOnOutOfMemoryError || fail "-XX:+ExitOnOutOfMemoryError missing: $o"
+echo "$o" | grep -qx 'JAVA_OPTS=\[\]' || fail "JAVA_OPTS should be emptied (moved into CATALINA_OPTS): $o"
+o=$(opts -e JAVA_OPTS=-Xmx1g -e GEOSERVER_OPTS=-Dsmoke.test=1 -e CATALINA_OPTS=-XX:+UseParallelGC)
+echo "$o" | grep -qx -- -Dorg.geotools.referencing.forceXY=true || fail "GEOSERVER_OPTS dropped the defaults: $o"
+echo "$o" | grep -qx -- -Dsmoke.test=1 || fail "GEOSERVER_OPTS not added: $o"
+echo "$o" | grep -qx -- -Xmx1g || fail "JAVA_OPTS not added: $o"
+echo "$o" | grep -q -- '-Xmx4g\|MaxRAMPercentage' && fail "default maximum heap kept with -Xmx of the user: $o"
+echo "$o" | grep -q -- 'UseG1GC\|UseStringDeduplication\|InitiatingHeapOccupancyPercent' && fail "G1 kept with ParallelGC: $o"
+[ "$(echo "$o" | grep -n -- -Xmx1g | cut -d: -f1)" -gt "$(echo "$o" | grep -n -- -XX:SoftRefLRUPolicyMSPerMB | cut -d: -f1)" ] ||
+    fail "options of the user should come after the image defaults: $o"
+echo "no limit: -Xmx4g; JAVA_OPTS, CATALINA_OPTS and GEOSERVER_OPTS added after the defaults; ParallelGC drops G1 tuning"
 
 echo OK

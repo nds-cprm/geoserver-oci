@@ -49,29 +49,65 @@ if ! whoami > /dev/null 2>&1; then
     fi
 fi
 
-if [[ -z "$JAVA_OPTS" ]]
+# JVM options. The image defaults always apply; JAVA_OPTS, CATALINA_OPTS and GEOSERVER_OPTS from the
+# environment are added after them, so a repeated option of the user wins (the JVM takes the last
+# one). catalina.sh puts JAVA_OPTS before CATALINA_OPTS, so everything goes into CATALINA_OPTS, in
+# this order: image defaults, JAVA_OPTS, CATALINA_OPTS, GEOSERVER_OPTS, the properties set below
+# from other variables, -Duser.home
+_USER_JVM_OPTS="$JAVA_OPTS $CATALINA_OPTS"
+_USER_ALL_OPTS="$_USER_JVM_OPTS $GEOSERVER_OPTS"
+
+JVM_DEFAULT_OPTS="-Djava.awt.headless=true \
+    -XX:+ExitOnOutOfMemoryError \
+    -XX:PerfDataSamplingInterval=500 \
+    -XX:SoftRefLRUPolicyMSPerMB=36000"
+
+# G1, set explicitly: it is the default of Java 11 and 17 only with 2 or more CPUs and about 1.8 GB
+# of memory or more; below that (a pod with limits.cpu 1, for example) the JVM picks the Serial
+# collector. Left out, with its tuning, when the user chooses another collector (two collectors make
+# the JVM refuse to start)
+if [[ "$_USER_ALL_OPTS" =~ -XX:\+Use(Serial|Parallel|ParallelOld|ConcMarkSweep|Z|Shenandoah|Epsilon)GC ]]
 then
-    export JAVA_OPTS="-server -Djava.awt.headless=true -Xms2G -Xmx4G"
+    echo "JVM: collector chosen in the options (${BASH_REMATCH[0]}), G1 tuning left out"
+else
+    JVM_DEFAULT_OPTS="$JVM_DEFAULT_OPTS -XX:+UseG1GC -XX:+UseStringDeduplication -XX:InitiatingHeapOccupancyPercent=70"
 fi
 
-if [[ -z "$CATALINA_OPTS" ]]
-then 
-    CATALINA_OPTS="-XX:PerfDataSamplingInterval=500 \
-        -XX:SoftRefLRUPolicyMSPerMB=36000 \
-        -XX:NewRatio=2 \
-        -XX:+UseG1GC \
-        -XX:+UseStringDeduplication \
-        -XX:InitiatingHeapOccupancyPercent=70"
+# Heap: with a memory limit on the container (cgroup v2 or v1), 75% of it (the JVM reads the limit);
+# without a limit, up to 4 GiB (a percentage would be of the whole node). A maximum heap set by the
+# user (-Xmx, -XX:MaxHeapSize, -XX:MaxRAM, -XX:MaxRAMPercentage) replaces both
+_MEMORY_LIMIT=""
+if [[ -r /sys/fs/cgroup/memory.max ]]
+then
+    _MEMORY_LIMIT=$(cat /sys/fs/cgroup/memory.max)
+elif [[ -r /sys/fs/cgroup/memory/memory.limit_in_bytes ]]
+then
+    _MEMORY_LIMIT=$(cat /sys/fs/cgroup/memory/memory.limit_in_bytes)
+fi
+# cgroup v1 reports "no limit" as a huge number (more than 1 PiB)
+if [[ ! "$_MEMORY_LIMIT" =~ ^[0-9]+$ ]] || (( _MEMORY_LIMIT >= 1125899906842624 ))
+then
+    _MEMORY_LIMIT=""
+fi
+if [[ "$_USER_ALL_OPTS" =~ (-Xmx|-XX:MaxHeapSize=|-XX:MaxRAM=|-XX:MaxRAMPercentage=) ]]
+then
+    echo "JVM heap: maximum set in the options"
+elif [[ -n "$_MEMORY_LIMIT" ]]
+then
+    JVM_DEFAULT_OPTS="$JVM_DEFAULT_OPTS -XX:MaxRAMPercentage=75"
+    echo "JVM heap: 75% of the container memory limit ($(( _MEMORY_LIMIT / 1048576 )) MiB)"
+else
+    JVM_DEFAULT_OPTS="$JVM_DEFAULT_OPTS -Xmx4g"
+    echo "JVM heap: up to 4 GiB (no memory limit on the container)"
 fi
 
-if [[ -z "$GEOSERVER_OPTS" ]]
-then
-    GEOSERVER_OPTS="-XX:PerfDataSamplingInterval=500 \
-        -Dorg.geotools.referencing.forceXY=true \
-        -Dorg.geotools.shapefile.datetime=true \
-        -Dgeoserver.login.autocomplete=off \
-        -Doracle.jdbc.timezoneAsRegion=false"
-fi
+# GeoServer properties: image defaults, then the ones of the user (GEOSERVER_OPTS)
+GEOSERVER_OPTS="-Dorg.geotools.referencing.forceXY=true \
+    -Dorg.geotools.shapefile.datetime=true \
+    -Dgeoserver.login.autocomplete=off \
+    -Doracle.jdbc.timezoneAsRegion=false \
+    $GEOSERVER_OPTS"
+unset _USER_ALL_OPTS _MEMORY_LIMIT
 
 # Geoserver Data dir
 GEOSERVER_OPTS="$GEOSERVER_OPTS -DGEOSERVER_DATA_DIR=${GEOSERVER_DATA_DIR}"
@@ -269,7 +305,9 @@ then
 fi
 
 # user.home from HOME (last, so it wins over a user.home in the options)
-export CATALINA_OPTS="${CATALINA_OPTS} ${GEOSERVER_OPTS} -Duser.home=${HOME}"
+export CATALINA_OPTS="${JVM_DEFAULT_OPTS} ${_USER_JVM_OPTS} ${GEOSERVER_OPTS} -Duser.home=${HOME}"
+export JAVA_OPTS=""
+unset _USER_JVM_OPTS
 
 # Tomcat context (path checked at the top, "/a/b" -> a#b.xml, root -> ROOT.xml), rewritten at every
 # start; a context left by an earlier start with another path is removed (the volume may outlive the

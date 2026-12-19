@@ -66,9 +66,9 @@ Sem o volume em `conf/Catalina`, o container para com uma mensagem que aponta o 
 
 | Variável | Padrão | Descrição |
 | --- | --- | --- |
-| `JAVA_OPTS` | `-server -Djava.awt.headless=true -Xms2G -Xmx4G` | Opções da JVM. Ajuste o heap ao limite de memória do container |
-| `CATALINA_OPTS` | opções do G1 (`-XX:+UseG1GC`...) | Opções do Tomcat |
-| `GEOSERVER_OPTS` | `forceXY`, `shapefile.datetime`, `login.autocomplete=off`, `oracle.jdbc.timezoneAsRegion=false` | Propriedades do GeoServer; o entrypoint acrescenta as das variáveis abaixo |
+| `JAVA_OPTS` | | Opções da JVM, acrescentadas depois dos padrões da imagem (ver [Opções da JVM](#opções-da-jvm)) |
+| `CATALINA_OPTS` | | Opções do Tomcat, acrescentadas depois de `JAVA_OPTS` |
+| `GEOSERVER_OPTS` | | Propriedades do GeoServer (`-D...`), acrescentadas depois das padrão |
 | `GEOSERVER_DATA_DIR` | `/srv/geoserver/data` | Diretório de dados. Se estiver vazio, recebe a configuração inicial da imagem e as regras de acesso padrão (ver [Segurança da interface e dos dados](#segurança-da-interface-e-dos-dados)) |
 | `GEOSERVER_CONTEXT_PATH` | `/geoserver` | Caminho da aplicação: `/` (raiz) ou `/segmento[/segmento...]` (`/a/b` também funciona), cada segmento só com letras, dígitos e `. _ ~ -`. A barra no fim é ignorada. `.`, `..` e `/ROOT` (que o Tomcat serviria na raiz) impedem o início do container, com uma mensagem |
 | `GEOSERVER_CONSOLE_DISABLED` | `false` | `true` desliga a interface web |
@@ -83,6 +83,23 @@ Sem o volume em `conf/Catalina`, o container para com uma mensagem que aponta o 
 | `CLUSTER_CONFIG_DIR` | `$GEOSERVER_DATA_DIR/cluster` | Diretório gravável para onde o entrypoint copia a configuração do JMS Cluster |
 | `UMASK` | `0007` | Máscara dos arquivos criados (ver [Usuário e permissões](#usuário-e-permissões)) |
 | `HOME` | `/tmp` | Home do usuário, passada à JVM como `user.home` (ver [Usuário e permissões](#usuário-e-permissões)) |
+
+## Opções da JVM
+
+O entrypoint monta o `CATALINA_OPTS` nesta ordem: padrões da imagem, `JAVA_OPTS`, `CATALINA_OPTS`, `GEOSERVER_OPTS`, as propriedades das outras variáveis (diretório de dados, CSRF, GeoWebCache...) e `-Duser.home`. As variáveis acrescentam: os padrões continuam valendo, e uma opção repetida pelo usuário prevalece, porque a JVM usa a última. O `JAVA_OPTS` é esvaziado depois de copiado, porque o `catalina.sh` o põe antes do `CATALINA_OPTS`.
+
+| Padrão | Para quê |
+| --- | --- |
+| `-XX:MaxRAMPercentage=75` com limite de memória no container; `-Xmx4g` sem limite | heap pelo limite do container (sem limite, uma porcentagem seria da memória do nó inteiro). `-Xmx`, `-XX:MaxHeapSize`, `-XX:MaxRAM` ou `-XX:MaxRAMPercentage` do usuário substituem o padrão. O log mostra a escolha |
+| `-XX:+ExitOnOutOfMemoryError` | depois de um `OutOfMemoryError`, a JVM sai e o container é reiniciado, em vez de continuar de pé respondendo com erro |
+| `-XX:SoftRefLRUPolicyMSPerMB=36000` | objetos em cache guardados em referências *soft* (tiles do JAI, por exemplo) ficam mais tempo antes de a JVM liberá-los (recomendação do GeoServer para produção) |
+| `-XX:PerfDataSamplingInterval=500` | amostragem dos contadores de desempenho da JVM a cada 500 ms (menos trabalho que o padrão de 50 ms) |
+| `-XX:+UseG1GC`, `-XX:+UseStringDeduplication`, `-XX:InitiatingHeapOccupancyPercent=70` | G1 e o ajuste dele. O G1 é o padrão do Java 11 e 17 só com 2 CPUs ou mais e cerca de 1,8 GB de memória ou mais; abaixo disso (pod com `limits.cpu: 1`, por exemplo), a JVM escolheria o coletor Serial. Saem se as opções escolherem outro coletor (`-XX:+UseParallelGC`...), porque a JVM recusa dois coletores |
+| `-Djava.awt.headless=true` | renderização sem servidor gráfico |
+| `-Dorg.geotools.referencing.forceXY=true`, `-Dorg.geotools.shapefile.datetime=true`, `-Dgeoserver.login.autocomplete=off`, `-Doracle.jdbc.timezoneAsRegion=false` | propriedades do GeoServer e do GeoTools (ordem dos eixos x/y, datas em shapefile, sem autocompletar no login, fuso nos bancos Oracle) |
+| Marlin (`-Xbootclasspath/a:...marlin.jar`, `-Dsun.java2d.renderer=...`) | renderizador mais rápido; `GEOSERVER_DISABLE_MARLIN=true` desliga |
+
+Defina o limite de memória do container: sem ele, o heap vai até 4 GiB, e a memória da JVM fora do heap (metaspace, threads, buffers) soma-se a isso. Os 25% restantes do limite ficam para essa memória.
 
 ## CORS
 
@@ -161,4 +178,4 @@ docker build --build-arg JAVA_MAJOR_VERSION=17 --build-arg GEOSERVER_VERSION=2.2
 | `GEOSERVER_DATA_DIR` | `/srv/geoserver/data` |
 | `MAVEN_IMAGE_TAG`, `TOMCAT_IMAGE_TAG`, `MAVEN_OPTS`, `GEOSERVER_GIT_URL` | ver o `Dockerfile` |
 
-O teste de fumaça (`.github/scripts/smoke-test.sh`) roda no CI antes da publicação: usuário da imagem, UID arbitrário com filesystem somente leitura, `user.name`/`user.home` da JVM (nss_wrapper), outro contexto, CORS, CSRF (lista, host do `PROXY_BASE_URL`, valores inválidos), cookie `SameSite=Lax`, contexto na raiz e valores inválidos de `GEOSERVER_CONTEXT_PATH`, `GEOWEBCACHE_CACHE_DIR` criado e valores inválidos, regras de acesso no diretório de dados vazio, `cluster.properties` montado (o aviso das variáveis `CLUSTER_CONFIG_*` e o `instanceName` pelo hostname), reinício, permissões do diretório de dados e a mensagem sem o volume em `conf/Catalina`.
+O teste de fumaça (`.github/scripts/smoke-test.sh`) roda no CI antes da publicação: usuário da imagem, UID arbitrário com filesystem somente leitura, `user.name`/`user.home` da JVM (nss_wrapper), outro contexto, CORS, CSRF (lista, host do `PROXY_BASE_URL`, valores inválidos), cookie `SameSite=Lax`, contexto na raiz e valores inválidos de `GEOSERVER_CONTEXT_PATH`, `GEOWEBCACHE_CACHE_DIR` criado e valores inválidos, opções da JVM (heap pelo limite de memória, padrões mantidos com as variáveis do usuário, outro coletor), regras de acesso no diretório de dados vazio, `cluster.properties` montado (o aviso das variáveis `CLUSTER_CONFIG_*` e o `instanceName` pelo hostname), reinício, permissões do diretório de dados e a mensagem sem o volume em `conf/Catalina`.
