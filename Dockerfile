@@ -73,7 +73,12 @@ ENV GEOSERVER_CONTEXT_PATH=/geoserver
 # uses it in the nss_wrapper entry of an arbitrary UID. /tmp is writable (tmpfs/emptyDir when read-only)
 ENV HOME=/tmp
 
+# JMS cluster: cluster.properties (and broker.xml, if any) mounted here, as a ConfigMap or Secret,
+# is copied at every start to CLUSTER_CONFIG_DIR (default ${GEOSERVER_DATA_DIR}/cluster)
+ENV CLUSTER_CONFIG_SOURCE_DIR=/etc/geoserver/cluster
+
 COPY templates/envsubst ./webapps.dist/geoserver/WEB-INF/templates
+COPY templates/cluster ./webapps.dist/geoserver/WEB-INF/templates/cluster
 
 # Non-root: UID 1000 with group 0, so the image also runs with the arbitrary UID
 # of OpenShift (always in group 0). No user is created: UID 1000 is not in

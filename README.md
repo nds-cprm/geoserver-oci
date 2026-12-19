@@ -78,13 +78,41 @@ Sem o volume em `conf/Catalina`, o container para com uma mensagem que aponta o 
 | `GEOSERVER_DISABLE_MARLIN` | `false` | `true` desliga o renderizador Marlin |
 | `GEOWEBCACHE_CACHE_DIR` | | Diretório do cache do GeoWebCache (precisa existir e ser gravável) |
 | `GEOSERVER_APPSCHEMA_PROPERTIES_FILE` | | Arquivo de propriedades do App-Schema |
-| `CLUSTER_CONFIG_*` | | Configuração do JMS Cluster (`cluster.properties`), usada só quando o arquivo ainda não existe em `$GEOSERVER_DATA_DIR/cluster` (ou em `CLUSTER_CONFIG_DIR`) |
+| `CLUSTER_CONFIG_SOURCE_DIR` | `/etc/geoserver/cluster` | Onde montar o `cluster.properties` do JMS Cluster (ver [JMS Cluster](#jms-cluster)) |
+| `CLUSTER_CONFIG_DIR` | `$GEOSERVER_DATA_DIR/cluster` | Diretório gravável para onde o entrypoint copia a configuração do JMS Cluster |
 | `UMASK` | `0007` | Máscara dos arquivos criados (ver [Usuário e permissões](#usuário-e-permissões)) |
 | `HOME` | `/tmp` | Home do usuário, passada à JVM como `user.home` (ver [Usuário e permissões](#usuário-e-permissões)) |
 
 ## JMS Cluster
 
-A imagem traz a extensão [JMS Cluster](https://docs.geoserver.org/main/en/user/community/jms-cluster/index.html), configurada pelas variáveis `CLUSTER_CONFIG_*`. Com `CLUSTER_CONFIG_INSTANCE_NAME`, o nome entra no `cluster.properties` gerado. Limitações conhecidas:
+A imagem traz a extensão [JMS Cluster](https://docs.geoserver.org/main/en/user/community/jms-cluster/index.html), configurada por arquivo. Monte o `cluster.properties` (de um ConfigMap ou Secret) em `/etc/geoserver/cluster` (`CLUSTER_CONFIG_SOURCE_DIR`). A cada início, o entrypoint copia os arquivos desse diretório (também `broker.xml` e outros, se houver) para `CLUSTER_CONFIG_DIR`, que precisa ser gravável, porque o GeoServer reescreve o arquivo. Sem nada montado, a imagem cria em `CLUSTER_CONFIG_DIR`, se ainda não existir, um `cluster.properties` com o cluster desligado. As antigas variáveis `CLUSTER_CONFIG_*` (por exemplo `CLUSTER_CONFIG_TOGGLE_MASTER`) não são mais lidas: o log avisa que foram ignoradas.
+
+Exemplo de slave:
+
+```properties
+toggleMaster=false
+toggleSlave=true
+readOnly=disabled
+durable=false
+embeddedBroker=disabled
+brokerURL=tcp://activemq:61616
+topicName=VirtualTopic.geoserver
+connection=enabled
+connection.retry=10
+connection.maxwait=500
+xbeanURL=./broker.xml
+embeddedBrokerProperties=embedded-broker.properties
+group=geoserver-cluster
+```
+
+```bash
+docker run -d -v ./slave:/etc/geoserver/cluster:ro ndscprm/geoserver:2.28.6-java17
+```
+
+* **`instanceName` precisa ser único por nó.** Ele dá nome à fila do nó no broker (`Consumer.<instanceName>.VirtualTopic.geoserver`), então dois nós com o mesmo nome dividem a fila, e cada mensagem chega a um só (testado: um slave nunca recebeu nada). Não ponha `instanceName` num arquivo usado por várias réplicas; sem a chave, a extensão sorteia um UUID a cada início.
+* Com o UUID sorteado, a fila do nó anterior fica no broker sem consumidor depois de cada reinício e continua recebendo mensagens. Remova as filas `Consumer.*.VirtualTopic.geoserver` sem consumidor pelo console do ActiveMQ, ou configure a limpeza no broker.
+
+Limitações conhecidas:
 
 * **Workspace, namespace e datastore padrão não são replicados no Java 17 e 21.** A extensão tenta serializar o catálogo inteiro, e o Java recusa: o log do master mostra `No converter available` (`ReentrantLock` ou `AccessControlContext`). `--add-opens` só muda o erro de pacote, e o GeoServer 2.28 exige Java 17 ou mais novo. Os demais itens do catálogo (workspaces, stores, camadas, estilos) replicam. Depois de trocar um padrão no master, reinicie os slaves com o diretório de dados do master.
 * Arquivos de dados não passam pelo JMS: cada nó precisa do arquivo no mesmo caminho (volume compartilhado) ou de um banco.
@@ -114,4 +142,4 @@ docker build --build-arg JAVA_MAJOR_VERSION=17 --build-arg GEOSERVER_VERSION=2.2
 | `GEOSERVER_DATA_DIR` | `/srv/geoserver/data` |
 | `MAVEN_IMAGE_TAG`, `TOMCAT_IMAGE_TAG`, `MAVEN_OPTS`, `GEOSERVER_GIT_URL` | ver o `Dockerfile` |
 
-O teste de fumaça (`.github/scripts/smoke-test.sh`) roda no CI antes da publicação: usuário da imagem, UID arbitrário com filesystem somente leitura, `user.name`/`user.home` da JVM (nss_wrapper), outro contexto, CORS, reinício, permissões do diretório de dados e a mensagem sem o volume em `conf/Catalina`.
+O teste de fumaça (`.github/scripts/smoke-test.sh`) roda no CI antes da publicação: usuário da imagem, UID arbitrário com filesystem somente leitura, `user.name`/`user.home` da JVM (nss_wrapper), outro contexto, CORS, `cluster.properties` montado (e o aviso das variáveis `CLUSTER_CONFIG_*`), reinício, permissões do diretório de dados e a mensagem sem o volume em `conf/Catalina`.

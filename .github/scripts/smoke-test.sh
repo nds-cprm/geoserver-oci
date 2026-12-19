@@ -4,6 +4,8 @@
 # 2. Starts the container as it runs in production (arbitrary UID with group 0, read-only root
 #    filesystem with a volume on each path the image writes), with another context path and a CORS
 #    origin; waits for the web interface, requests the WMS capabilities and checks the CORS header.
+#    The JMS cluster configuration comes from a mounted cluster.properties (read-only, as a
+#    ConfigMap); an old CLUSTER_CONFIG_* variable is ignored with a warning.
 # 3. Restarts it (the volumes are kept): the context and web.xml are generated again, without error.
 # 4. Starts it with the image user and no volumes: data dir files are created writable by the group.
 # 5. Read-only root filesystem without a volume on conf/Catalina: the start is aborted with a message.
@@ -14,8 +16,11 @@ DOCKER=${DOCKER:-docker}
 NAME=geoserver-smoke-$$
 TIMEOUT=${TIMEOUT:-300}
 
+CLUSTER_SRC=$(mktemp -d)
+
 cleanup() {
     "$DOCKER" rm -f "$NAME" "$NAME-default" "$NAME-novol" > /dev/null 2>&1 || :
+    rm -rf "$CLUSTER_SRC"
 }
 trap cleanup EXIT
 
@@ -54,7 +59,13 @@ java_user() {
 echo "## image user"
 [ "$("$DOCKER" image inspect "$IMAGE" --format '{{.Config.User}}')" = 1000:0 ] || fail "image user is not 1000:0"
 
-echo "## --user 1000680000:0, --read-only, context /geoserver-admin, CORS origin"
+echo "## --user 1000680000:0, --read-only, context /geoserver-admin, CORS origin, mounted cluster.properties"
+# the image default (cluster disabled) with an instance name, mounted read-only like a ConfigMap
+"$DOCKER" run --rm --entrypoint cat "$IMAGE" \
+    /usr/local/tomcat/webapps.dist/geoserver/WEB-INF/templates/cluster/cluster.properties > "$CLUSTER_SRC/cluster.properties"
+echo "instanceName=smoke-test" >> "$CLUSTER_SRC/cluster.properties"
+chmod 755 "$CLUSTER_SRC"
+chmod 644 "$CLUSTER_SRC/cluster.properties"
 TMPFS="--tmpfs /tmp --tmpfs /usr/local/tomcat/logs --tmpfs /usr/local/tomcat/temp --tmpfs /usr/local/tomcat/work"
 # shellcheck disable=SC2086
 "$DOCKER" run -d --name "$NAME" --user 1000680000:0 --read-only $TMPFS \
@@ -64,6 +75,8 @@ TMPFS="--tmpfs /tmp --tmpfs /usr/local/tomcat/logs --tmpfs /usr/local/tomcat/tem
     -e GEOSERVER_CORS_ALLOWED_ORIGINS=https://example.org \
     -e HOME=/usr/local/tomcat/temp \
     -e JAVA_OPTS="-Xms256m -Xmx1g" \
+    -v "$CLUSTER_SRC:/etc/geoserver/cluster:ro" \
+    -e CLUSTER_CONFIG_TOGGLE_MASTER=true \
     "$IMAGE" > /dev/null
 URL=http://127.0.0.1:8080/geoserver-admin
 wait_http "$NAME" "$URL/web/"
@@ -78,6 +91,15 @@ cors=$("$DOCKER" exec "$NAME" curl -s -o /dev/null -D - -H 'Origin: https://exam
 echo "$cors"
 code=$("$DOCKER" exec "$NAME" curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/geoserver/web/)
 [ "$code" = 404 ] || fail "the default context /geoserver should not exist: $code"
+
+echo "## cluster.properties from the mount, old variable ignored"
+"$DOCKER" exec "$NAME" grep -qx "instanceName=smoke-test" /srv/geoserver/data/cluster/cluster.properties ||
+    fail "cluster.properties not copied from /etc/geoserver/cluster"
+"$DOCKER" exec "$NAME" grep -qx "toggleMaster=false" /srv/geoserver/data/cluster/cluster.properties ||
+    fail "CLUSTER_CONFIG_TOGGLE_MASTER should be ignored"
+"$DOCKER" logs "$NAME" 2>&1 | grep -q "WARNING: CLUSTER_CONFIG_TOGGLE_MASTER is ignored" ||
+    fail "no warning about CLUSTER_CONFIG_TOGGLE_MASTER"
+echo "copied, instanceName=smoke-test, warning about CLUSTER_CONFIG_TOGGLE_MASTER"
 
 echo "## arbitrary UID registered by nss_wrapper, HOME=/usr/local/tomcat/temp"
 props=$(java_user "$NAME")

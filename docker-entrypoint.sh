@@ -87,38 +87,48 @@ sed "/<\/web-app>/i $(echo $TPL)" webapps.dist/geoserver/WEB-INF/web.xml > "$GEO
 unset TPL
 
 # JMS Cluster
-if [[ -z "$CLUSTER_CONFIG_DIR" ]]
-then
-    CLUSTER_CONFIG_DIR=$GEOSERVER_DATA_DIR/cluster
-
-    if [[ ! -d "$CLUSTER_CONFIG_DIR" ]]
-    then
-        mkdir -p $CLUSTER_CONFIG_DIR
-    fi
-fi
-
+# cluster.properties comes from files: CLUSTER_CONFIG_SOURCE_DIR (a ConfigMap or Secret mount) is
+# copied at every start to CLUSTER_CONFIG_DIR, which must be writable (GeoServer rewrites the file).
+# Without a mounted cluster.properties, an existing one in CLUSTER_CONFIG_DIR is kept (data dir,
+# changes from the UI); without both, the default of the image is used (cluster disabled)
+CLUSTER_CONFIG_SOURCE_DIR=${CLUSTER_CONFIG_SOURCE_DIR:-/etc/geoserver/cluster}
+export CLUSTER_CONFIG_DIR=${CLUSTER_CONFIG_DIR:-$GEOSERVER_DATA_DIR/cluster}
 CLUSTER_CONFIG_PROPERTIES="$CLUSTER_CONFIG_DIR/cluster.properties"
 
-if [[ ! -f $CLUSTER_CONFIG_PROPERTIES ]]
-then 
-    export CLUSTER_CONFIG_READONLY=${CLUSTER_CONFIG_READONLY:-disabled}
-    export CLUSTER_CONFIG_DURABLE=${CLUSTER_CONFIG_DURABLE:-false}
-    export CLUSTER_CONFIG_EMBEDDED_BROKER=${CLUSTER_CONFIG_EMBEDDED_BROKER:-disabled}
-    export CLUSTER_CONFIG_CONNECTION_RETRY=${CLUSTER_CONFIG_CONNECTION_RETRY:-10}
-    export CLUSTER_CONFIG_TOGGLE_MASTER=${CLUSTER_CONFIG_TOGGLE_MASTER:-false}
-    export CLUSTER_CONFIG_CONNECTION=${CLUSTER_CONFIG_CONNECTION:-disabled}
-    export CLUSTER_CONFIG_TOGGLE_SLAVE=${CLUSTER_CONFIG_TOGGLE_SLAVE:-false}
-    export CLUSTER_CONFIG_CONNECTION_MAXWAIT=${CLUSTER_CONFIG_CONNECTION_MAXWAIT:-500}
-    
-    envsubst < webapps.dist/geoserver/WEB-INF/templates/cluster.properties.envsubst > $CLUSTER_CONFIG_PROPERTIES
+for _var in $(compgen -v CLUSTER_CONFIG_); do
+    case "$_var" in
+        CLUSTER_CONFIG_DIR|CLUSTER_CONFIG_SOURCE_DIR|CLUSTER_CONFIG_PROPERTIES) ;;
+        *) echo "WARNING: $_var is ignored: the JMS cluster is configured by a cluster.properties" \
+               "mounted in $CLUSTER_CONFIG_SOURCE_DIR" >&2 ;;
+    esac
+done
+unset _var
 
-    if [[ -n "$CLUSTER_CONFIG_INSTANCE_NAME" ]]
-    then
-        # the last line must end with a newline, or instanceName is glued to it (group=...instanceName=...),
-        # and the instance would join another group
-        [[ -z $(tail -c 1 "$CLUSTER_CONFIG_PROPERTIES") ]] || echo >> "$CLUSTER_CONFIG_PROPERTIES"
-        echo "instanceName=${CLUSTER_CONFIG_INSTANCE_NAME}" >> "$CLUSTER_CONFIG_PROPERTIES"
-    fi
+if ! mkdir -p "$CLUSTER_CONFIG_DIR" 2> /dev/null || [[ ! -w "$CLUSTER_CONFIG_DIR" ]]
+then
+    echo "$CLUSTER_CONFIG_DIR is not writable by user $(id -u): mount a volume there" \
+        "(emptyDir, tmpfs) or set CLUSTER_CONFIG_DIR" >&2
+    exit 1
+fi
+
+if [[ -f "$CLUSTER_CONFIG_SOURCE_DIR/cluster.properties" ]]
+then
+    # every file of the mount (cluster.properties, broker.xml...), following the symlinks of ConfigMap
+    # and Secret mounts; hidden entries (..data) are skipped. Replaced, not overwritten: the file in
+    # CLUSTER_CONFIG_DIR may belong to another UID of the group
+    while IFS= read -r -d '' _src
+    do
+        _dst="$CLUSTER_CONFIG_DIR/$(basename "$_src")"
+        rm -f "$_dst"
+        cp -L "$_src" "$_dst"
+        chmod 660 "$_dst"
+    done < <(find -L "$CLUSTER_CONFIG_SOURCE_DIR" -mindepth 1 -maxdepth 1 -type f ! -name '.*' -print0)
+    unset _src _dst
+    echo "JMS cluster: configuration copied from $CLUSTER_CONFIG_SOURCE_DIR to $CLUSTER_CONFIG_DIR"
+elif [[ ! -f "$CLUSTER_CONFIG_PROPERTIES" ]]
+then
+    cp webapps.dist/geoserver/WEB-INF/templates/cluster/cluster.properties "$CLUSTER_CONFIG_PROPERTIES"
+    chmod 660 "$CLUSTER_CONFIG_PROPERTIES"
 fi
 
 # Geoserver Interface
