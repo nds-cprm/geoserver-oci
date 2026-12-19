@@ -24,6 +24,8 @@
 #    are kept), a maximum heap of the user replaces the default, another collector drops G1 tuning.
 # 11. GEOSERVER_CONSOLE_DISABLED ignores case (TRUE disables the console: /web answers 404, REST
 #    still answers); another value aborts the start.
+# 12. GEOSERVER_APPSCHEMA_PROPERTIES_FILE: a readable file goes to the JVM (-Dapp-schema.properties);
+#    a missing file, a directory or a relative path aborts the start.
 set -eu
 
 IMAGE=${1:?usage: $0 <image>}
@@ -301,5 +303,25 @@ if out=$("$DOCKER" run --rm -e GEOSERVER_CONSOLE_DISABLED=yes "$IMAGE" true 2>&1
 fi
 echo "$out" | grep -q "GEOSERVER_CONSOLE_DISABLED=.* is invalid" || fail "no message about GEOSERVER_CONSOLE_DISABLED=yes: $out"
 echo "TRUE: /web/ 404, REST 200; yes: aborted with the message"
+
+echo "## GEOSERVER_APPSCHEMA_PROPERTIES_FILE"
+APPSCHEMA_SRC=$CLUSTER_SRC/appschema
+mkdir "$APPSCHEMA_SRC"
+echo "db.password=smoke" > "$APPSCHEMA_SRC/app-schema.properties"
+chmod 755 "$APPSCHEMA_SRC"
+chmod 644 "$APPSCHEMA_SRC/app-schema.properties"
+o=$("$DOCKER" run --rm -v "$APPSCHEMA_SRC:/etc/geoserver/app-schema:ro" \
+    -e GEOSERVER_APPSCHEMA_PROPERTIES_FILE=/etc/geoserver/app-schema/app-schema.properties \
+    "$IMAGE" sh -c 'printf "%s\n" $CATALINA_OPTS')
+echo "$o" | grep -qx -- -Dapp-schema.properties=/etc/geoserver/app-schema/app-schema.properties ||
+    fail "-Dapp-schema.properties missing: $o"
+for v in /etc/geoserver/app-schema/missing.properties /etc/geoserver app-schema.properties; do
+    if out=$("$DOCKER" run --rm -e "GEOSERVER_APPSCHEMA_PROPERTIES_FILE=$v" "$IMAGE" true 2>&1); then
+        fail "GEOSERVER_APPSCHEMA_PROPERTIES_FILE=$v should abort the start"
+    fi
+    echo "$out" | grep -q "GEOSERVER_APPSCHEMA_PROPERTIES_FILE.*\(is invalid\|is not a file readable\)" ||
+        fail "no message about GEOSERVER_APPSCHEMA_PROPERTIES_FILE=$v: $out"
+done
+echo "file: -Dapp-schema.properties; missing, directory and relative: aborted with the message"
 
 echo OK

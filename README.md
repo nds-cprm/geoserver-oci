@@ -78,7 +78,7 @@ Sem o volume em `conf/Catalina`, o container para com uma mensagem que aponta o 
 | `PROXY_BASE_URL` | | Endereço público do GeoServer (lido pelo próprio GeoServer). O host entra na lista do CSRF |
 | `GEOSERVER_DISABLE_MARLIN` | `false` | `true` desliga o renderizador Marlin |
 | `GEOWEBCACHE_CACHE_DIR` | | Diretório do cache do GeoWebCache: tiles, `geowebcache.xml` (gridsets e blobstores) e `tmp`. Vazio: `gwc/` no diretório de dados. Caminho absoluto, sem espaços; criado se não existir. Sem permissão de escrita, o container não sobe |
-| `GEOSERVER_APPSCHEMA_PROPERTIES_FILE` | | Arquivo de propriedades do App-Schema |
+| `GEOSERVER_APPSCHEMA_PROPERTIES_FILE` | | Arquivo de propriedades do App-Schema (caminho absoluto, sem espaços; precisa existir e ser legível, senão o container não sobe). Ver [App-Schema](#app-schema) |
 | `CLUSTER_CONFIG_SOURCE_DIR` | `/etc/geoserver/cluster` | Onde montar o `cluster.properties` do JMS Cluster (ver [JMS Cluster](#jms-cluster)) |
 | `CLUSTER_CONFIG_DIR` | `$GEOSERVER_DATA_DIR/cluster` | Diretório gravável para onde o entrypoint copia a configuração do JMS Cluster |
 | `UMASK` | `0007` | Máscara dos arquivos criados (ver [Usuário e permissões](#usuário-e-permissões)) |
@@ -137,6 +137,22 @@ A opção `readOnly` do `cluster.properties` não serve para isso: ela só imped
 
 **Regras de acesso aos dados.** Num diretório de dados vazio, o entrypoint cria `security/layers.properties` com as regras do diretório de dados padrão do GeoServer: qualquer um lê (`*.*.r=*`) e só administradores gravam (`*.*.w=GROUP_ADMIN,ADMIN`). Sem esse arquivo, o GeoServer não aplica regra nenhuma, e um pedido WFS-T anônimo pode inserir, alterar e apagar feições. Um diretório de dados existente não é alterado: se faltar o arquivo, o log mostra um aviso; crie as regras em *Security > Data* ou copie o arquivo acima.
 
+## App-Schema
+
+A extensão App-Schema (feições complexas, como GeoSciML e INSPIRE) está na imagem. Os arquivos de mapeamento ficam no diretório de dados, junto do store (`workspaces/<ws>/<store>/`).
+
+* **Propriedades e senhas.** Os `${...}` dos mapeamentos (por exemplo, a senha do banco de origem em `sourceDataStores`) são lidos do arquivo de `GEOSERVER_APPSCHEMA_PROPERTIES_FILE`, que o entrypoint passa como `-Dapp-schema.properties`, e das propriedades de sistema (`-D`). Variáveis de ambiente não são lidas. Monte o arquivo de um Secret:
+
+  ```bash
+  docker run -d -v ./app-schema:/etc/geoserver/app-schema:ro \
+    -e GEOSERVER_APPSCHEMA_PROPERTIES_FILE=/etc/geoserver/app-schema/app-schema.properties \
+    ndscprm/geoserver:2.28.6-java17
+  ```
+
+  Não ponha senhas em `GEOSERVER_OPTS` ou `JAVA_OPTS`: o Tomcat grava no log cada argumento da linha de comando (`Command line argument: -D...`), e eles também aparecem em `/proc/1/cmdline`.
+* **Schemas remotos.** Os XSD citados nos mapeamentos são baixados para `<diretório de dados>/app-schema-cache` na primeira vez. Sem acesso à internet, deixe o cache pronto no diretório de dados (ou aponte outro com `-Dschema.cache.dir=...`); `-Dschema.cache.download.timeout` ajusta o tempo do download (ms).
+* **JMS Cluster.** Os arquivos de mapeamento e o `app-schema-cache` não são objetos do catálogo e não passam pelo JMS: o store chega aos slaves, mas sem o arquivo. Depois de criar ou mudar um mapeamento no master, reinicie os slaves com o diretório de dados do master.
+
 ## JMS Cluster
 
 A imagem traz a extensão [JMS Cluster](https://docs.geoserver.org/main/en/user/community/jms-cluster/index.html), configurada por arquivo. Monte o `cluster.properties` (de um ConfigMap ou Secret) em `/etc/geoserver/cluster` (`CLUSTER_CONFIG_SOURCE_DIR`). A cada início, o entrypoint copia os arquivos desse diretório (também `broker.xml` e outros, se houver) para `CLUSTER_CONFIG_DIR`, que precisa ser gravável, porque o GeoServer reescreve o arquivo. Sem nada montado, a imagem cria em `CLUSTER_CONFIG_DIR`, se ainda não existir, um `cluster.properties` com o cluster desligado. As antigas variáveis `CLUSTER_CONFIG_*` (por exemplo `CLUSTER_CONFIG_TOGGLE_MASTER`) não são mais lidas: o log avisa que foram ignoradas.
@@ -182,8 +198,8 @@ docker build --build-arg JAVA_MAJOR_VERSION=17 --build-arg GEOSERVER_VERSION=2.2
 | --- | --- |
 | `JAVA_MAJOR_VERSION` | `11` |
 | `GEOSERVER_VERSION` | ver o `Dockerfile` |
-| `GEOSERVER_EXTENSIONS` | `oracle,sqlserver,excel,app-schema,importer,jms-cluster,backup-restore,control-flow,elasticsearch,wps,wps-download,monitor` |
+| `GEOSERVER_EXTENSIONS` | `oracle,sqlserver,excel,app-schema,importer,jms-cluster,backup-restore,control-flow,elasticsearch,wps,wps-download` |
 | `GEOSERVER_DATA_DIR` | `/srv/geoserver/data` |
 | `MAVEN_IMAGE_TAG`, `TOMCAT_IMAGE_TAG`, `MAVEN_OPTS`, `GEOSERVER_GIT_URL` | ver o `Dockerfile` |
 
-O teste de fumaça (`.github/scripts/smoke-test.sh`) roda no CI antes da publicação: usuário da imagem, UID arbitrário com filesystem somente leitura, `user.name`/`user.home` da JVM (nss_wrapper), outro contexto, CORS, CSRF (lista, host do `PROXY_BASE_URL`, valores inválidos), cookie `SameSite=Lax`, contexto na raiz e valores inválidos de `GEOSERVER_CONTEXT_PATH`, `GEOWEBCACHE_CACHE_DIR` criado e valores inválidos, `GEOSERVER_CONSOLE_DISABLED` sem diferença de maiúsculas, opções da JVM (heap pelo limite de memória, padrões mantidos com as variáveis do usuário, outro coletor), regras de acesso no diretório de dados vazio, `cluster.properties` montado (o aviso das variáveis `CLUSTER_CONFIG_*` e o `instanceName` pelo hostname), reinício, permissões do diretório de dados e a mensagem sem o volume em `conf/Catalina`.
+O teste de fumaça (`.github/scripts/smoke-test.sh`) roda no CI antes da publicação: usuário da imagem, UID arbitrário com filesystem somente leitura, `user.name`/`user.home` da JVM (nss_wrapper), outro contexto, CORS, CSRF (lista, host do `PROXY_BASE_URL`, valores inválidos), cookie `SameSite=Lax`, contexto na raiz e valores inválidos de `GEOSERVER_CONTEXT_PATH`, `GEOWEBCACHE_CACHE_DIR` criado e valores inválidos, `GEOSERVER_CONSOLE_DISABLED` sem diferença de maiúsculas, `GEOSERVER_APPSCHEMA_PROPERTIES_FILE` (arquivo, ausente, diretório, relativo), opções da JVM (heap pelo limite de memória, padrões mantidos com as variáveis do usuário, outro coletor), regras de acesso no diretório de dados vazio, `cluster.properties` montado (o aviso das variáveis `CLUSTER_CONFIG_*` e o `instanceName` pelo hostname), reinício, permissões do diretório de dados e a mensagem sem o volume em `conf/Catalina`.

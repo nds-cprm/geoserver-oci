@@ -304,10 +304,24 @@ then
     echo "GeoWebCache cache: $GEOWEBCACHE_CACHE_DIR"
 fi
 
-# AppSchema Plugin - Properties file
-if [[ -r $GEOSERVER_APPSCHEMA_PROPERTIES_FILE ]]
+# App-Schema: properties file for the ${...} interpolation of the mapping files (passwords of the
+# source databases, for example). Read by the extension through -Dapp-schema.properties; environment
+# variables are not interpolated. A path that cannot be read aborts the start (the mapping would
+# fail later, far from the cause)
+if [[ -n "$GEOSERVER_APPSCHEMA_PROPERTIES_FILE" ]]
 then
+    if [[ "$GEOSERVER_APPSCHEMA_PROPERTIES_FILE" != /* || "$GEOSERVER_APPSCHEMA_PROPERTIES_FILE" =~ [[:space:]] ]]
+    then
+        echo "GEOSERVER_APPSCHEMA_PROPERTIES_FILE='$GEOSERVER_APPSCHEMA_PROPERTIES_FILE' is invalid: use an absolute path without spaces" >&2
+        exit 1
+    fi
+    if [[ ! -f "$GEOSERVER_APPSCHEMA_PROPERTIES_FILE" || ! -r "$GEOSERVER_APPSCHEMA_PROPERTIES_FILE" ]]
+    then
+        echo "GEOSERVER_APPSCHEMA_PROPERTIES_FILE $GEOSERVER_APPSCHEMA_PROPERTIES_FILE is not a file readable by user $(id -u) (group $(id -g))" >&2
+        exit 1
+    fi
     GEOSERVER_OPTS="$GEOSERVER_OPTS -Dapp-schema.properties=$GEOSERVER_APPSCHEMA_PROPERTIES_FILE"
+    echo "App-Schema properties: $GEOSERVER_APPSCHEMA_PROPERTIES_FILE"
 fi
 
 # user.home from HOME (last, so it wins over a user.home in the options)
