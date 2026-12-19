@@ -81,10 +81,30 @@ fi
 
 # CORS
 # Geoserver >= 2.27: https://discourse.osgeo.org/t/org-geoserver-filters-xframeoptionsfilter-lost/146457
+# GEOSERVER_CORS_ALLOWED_ORIGINS: "*" or a comma separated list of origins (scheme://host[:port]).
+# Empty: no CORS filter at all (the browser keeps cross-origin reads out). An empty list in the
+# Tomcat filter would instead refuse with 403 every request with a foreign Origin, the console
+# behind a TLS proxy included
 GEOSERVER_WEB_XML=$CATALINA_RUNTIME_DIR/geoserver/web.xml
-TPL=$(envsubst < webapps.dist/geoserver/WEB-INF/templates/cross-origin.xml.envsubst)
-sed "/<\/web-app>/i $(echo $TPL)" webapps.dist/geoserver/WEB-INF/web.xml > "$GEOSERVER_WEB_XML"
-unset TPL
+CORS_ALLOWED_ORIGINS=$(printf '%s' "$GEOSERVER_CORS_ALLOWED_ORIGINS" | tr -d '[:space:]')
+CORS_ORIGIN_RE='https?://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]{1,5})?'
+if [[ -z "$CORS_ALLOWED_ORIGINS" ]]
+then
+    cp webapps.dist/geoserver/WEB-INF/web.xml "$GEOSERVER_WEB_XML"
+    echo "CORS: disabled (GEOSERVER_CORS_ALLOWED_ORIGINS is empty)"
+elif [[ "$CORS_ALLOWED_ORIGINS" == "*" || "$CORS_ALLOWED_ORIGINS" =~ ^$CORS_ORIGIN_RE(,$CORS_ORIGIN_RE)*$ ]]
+then
+    # the value was validated: no character special to XML or to the awk replacement
+    awk -v origins="$CORS_ALLOWED_ORIGINS" -v tpl=webapps.dist/geoserver/WEB-INF/templates/cors/cross-origin.xml '
+        index($0, "</web-app>") { while ((getline line < tpl) > 0) { gsub(/@CORS_ALLOWED_ORIGINS@/, origins, line); print line } }
+        { print }' webapps.dist/geoserver/WEB-INF/web.xml > "$GEOSERVER_WEB_XML"
+    echo "CORS: allowed origins $CORS_ALLOWED_ORIGINS"
+else
+    echo "GEOSERVER_CORS_ALLOWED_ORIGINS='$GEOSERVER_CORS_ALLOWED_ORIGINS' is invalid: use \"*\" or origins" \
+        "separated by commas, each one scheme://host[:port] (no path, no trailing slash)" >&2
+    exit 1
+fi
+unset CORS_ALLOWED_ORIGINS CORS_ORIGIN_RE
 
 # JMS Cluster
 # cluster.properties comes from files: CLUSTER_CONFIG_SOURCE_DIR (a ConfigMap or Secret mount) is

@@ -72,7 +72,7 @@ Sem o volume em `conf/Catalina`, o container para com uma mensagem que aponta o 
 | `GEOSERVER_DATA_DIR` | `/srv/geoserver/data` | Diretório de dados. Se estiver vazio, recebe a configuração inicial da imagem |
 | `GEOSERVER_CONTEXT_PATH` | `/geoserver` | Caminho da aplicação (`/a/b` também funciona) |
 | `GEOSERVER_CONSOLE_DISABLED` | `false` | `true` desliga a interface web |
-| `GEOSERVER_CORS_ALLOWED_ORIGINS` | `*` | Origens permitidas no filtro de CORS do Tomcat (separadas por vírgula) |
+| `GEOSERVER_CORS_ALLOWED_ORIGINS` | `*` | Origens permitidas no CORS: `*`, uma lista separada por vírgulas ou vazio (sem CORS). Ver [CORS](#cors) |
 | `GEOSERVER_CSRF_DISABLED` | `false` | `true` desliga a proteção contra CSRF |
 | `GEOSERVER_CSRF_WHITELIST` | | Domínios aceitos pela proteção contra CSRF (separados por vírgula) |
 | `GEOSERVER_DISABLE_MARLIN` | `false` | `true` desliga o renderizador Marlin |
@@ -82,6 +82,22 @@ Sem o volume em `conf/Catalina`, o container para com uma mensagem que aponta o 
 | `CLUSTER_CONFIG_DIR` | `$GEOSERVER_DATA_DIR/cluster` | Diretório gravável para onde o entrypoint copia a configuração do JMS Cluster |
 | `UMASK` | `0007` | Máscara dos arquivos criados (ver [Usuário e permissões](#usuário-e-permissões)) |
 | `HOME` | `/tmp` | Home do usuário, passada à JVM como `user.home` (ver [Usuário e permissões](#usuário-e-permissões)) |
+
+## CORS
+
+O entrypoint acrescenta ao `web.xml` o filtro de CORS do Tomcat conforme `GEOSERVER_CORS_ALLOWED_ORIGINS`:
+
+| Valor | Efeito |
+| --- | --- |
+| `*` (padrão) | qualquer site lê as respostas, sem credenciais. Adequado a serviços OWS públicos |
+| `https://mapas.exemplo.gov.br,https://outro.exemplo.gov.br` | só essas origens; um pedido com `Origin` fora da lista recebe 403 do Tomcat |
+| vazio | sem filtro: o navegador bloqueia as leituras entre sites, e o servidor não recusa nada |
+
+Cada origem é `http(s)://host[:porta]`, sem caminho nem barra no fim; espaços são ignorados. Um valor fora desse formato impede o início do container, com uma mensagem.
+
+O filtro libera os métodos `GET`, `POST`, `HEAD` e `OPTIONS` e os cabeçalhos `Origin`, `Accept`, `X-Requested-With` e `Content-Type` (o POST com XML ou JSON do WFS-T, do WPS e da OGC API funciona), e nunca libera credenciais: cookies e usuário e senha não valem em leituras de outros sites. `PUT` e `DELETE` ficam de fora, porque só a API REST os usa, e a segurança do GeoServer recusa o preflight dela antes do filtro.
+
+Atrás de um proxy com TLS (Ingress, nginx), o Tomcat recebe HTTP e trata a interface aberta em `https://` como outra origem. Com uma lista, inclua nela o endereço público do GeoServer, ou os formulários da interface recebem 403. Com `*` ou vazio, não é preciso.
 
 ## JMS Cluster
 

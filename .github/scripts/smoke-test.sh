@@ -9,6 +9,8 @@
 # 3. Restarts it (the volumes are kept): the context and web.xml are generated again, without error.
 # 4. Starts it with the image user and no volumes: data dir files are created writable by the group.
 # 5. Read-only root filesystem without a volume on conf/Catalina: the start is aborted with a message.
+# 6. CORS: a preflight with Content-Type passes, an origin out of the list is refused, the default
+#    is "*", an empty value adds no filter and an invalid value aborts the start.
 set -eu
 
 IMAGE=${1:?usage: $0 <image>}
@@ -23,6 +25,14 @@ cleanup() {
     rm -rf "$CLUSTER_SRC"
 }
 trap cleanup EXIT
+
+# status code and Access-Control-Allow-Origin of a request (extra curl arguments after the URL)
+cors_probe() {
+    c=$1; shift
+    "$DOCKER" exec "$c" curl -s -o /dev/null -D - "$@" | tr -d '\r' |
+        awk 'NR == 1 { code = $2 } tolower($0) ~ /^access-control-allow-origin:/ { sub(/^[^:]*: */, ""); acao = $0 }
+             END { print code " " (acao == "" ? "-" : acao) }'
+}
 
 fail() {
     echo "FAIL: $*" >&2
@@ -89,6 +99,12 @@ cors=$("$DOCKER" exec "$NAME" curl -s -o /dev/null -D - -H 'Origin: https://exam
     grep -i '^access-control-allow-origin:' || :)
 [ "$cors" = "Access-Control-Allow-Origin: https://example.org" ] || fail "CORS header: '$cors'"
 echo "$cors"
+r=$(cors_probe "$NAME" -X OPTIONS "$URL/wfs" -H 'Origin: https://example.org' \
+    -H 'Access-Control-Request-Method: POST' -H 'Access-Control-Request-Headers: content-type')
+[ "$r" = "200 https://example.org" ] || fail "CORS preflight of a POST with Content-Type: '$r'"
+r=$(cors_probe "$NAME" "$URL/ows?service=WMS&version=1.3.0&request=GetCapabilities" -H 'Origin: https://evil.example')
+[ "${r%% *}" = 403 ] || fail "origin out of the list should be refused: '$r'"
+echo "CORS: preflight with Content-Type 200, origin out of the list 403"
 code=$("$DOCKER" exec "$NAME" curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/geoserver/web/)
 [ "$code" = 404 ] || fail "the default context /geoserver should not exist: $code"
 
@@ -135,6 +151,10 @@ echo "$props"
 echo "$props" | grep -q "user.name = geoserver" || fail "user.name of the image user (nss_wrapper)"
 echo "$props" | grep -qx " user.home = /tmp" || fail "user.home of the image user"
 echo "$props" | grep -qx " passwd home = /tmp" || fail "nss_wrapper home of the image user"
+r=$(cors_probe "$NAME-default" "http://127.0.0.1:8080/geoserver/wms?service=WMS&request=GetCapabilities" \
+    -H 'Origin: https://evil.example')
+[ "$r" = "200 *" ] || fail "default CORS (*): '$r'"
+echo "CORS default: any origin, Access-Control-Allow-Origin: *"
 modes=$("$DOCKER" exec "$NAME-default" sh -c \
     'stat -c "%a %n" /srv/geoserver/data/global.xml /srv/geoserver/data/cluster/cluster.properties')
 echo "$modes"
@@ -148,5 +168,15 @@ echo "## read-only, no volume on conf/Catalina: start aborted"
 "$DOCKER" logs "$NAME-novol" 2>&1 | grep -q "conf/Catalina is not writable" ||
     fail "no message about conf/Catalina"
 echo "aborted with the message"
+
+echo "## CORS: empty value without filter, invalid value aborts the start"
+n=$("$DOCKER" run --rm -e GEOSERVER_CORS_ALLOWED_ORIGINS= "$IMAGE" \
+    grep -c "CORS filter added by docker-entrypoint.sh" /usr/local/tomcat/conf/Catalina/geoserver/web.xml || :)
+[ "$(echo "$n" | tail -1)" = 0 ] || fail "empty GEOSERVER_CORS_ALLOWED_ORIGINS should add no filter: $n"
+if out=$("$DOCKER" run --rm -e GEOSERVER_CORS_ALLOWED_ORIGINS=https://example.org/ "$IMAGE" true 2>&1); then
+    fail "GEOSERVER_CORS_ALLOWED_ORIGINS with a path should abort the start"
+fi
+echo "$out" | grep -q "GEOSERVER_CORS_ALLOWED_ORIGINS=.* is invalid" || fail "no message about the invalid origin: $out"
+echo "empty: no filter; https://example.org/: aborted with the message"
 
 echo OK

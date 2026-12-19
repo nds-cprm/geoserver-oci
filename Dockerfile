@@ -77,7 +77,7 @@ ENV HOME=/tmp
 # is copied at every start to CLUSTER_CONFIG_DIR (default ${GEOSERVER_DATA_DIR}/cluster)
 ENV CLUSTER_CONFIG_SOURCE_DIR=/etc/geoserver/cluster
 
-COPY templates/envsubst ./webapps.dist/geoserver/WEB-INF/templates
+COPY templates/cors ./webapps.dist/geoserver/WEB-INF/templates/cors
 COPY templates/cluster ./webapps.dist/geoserver/WEB-INF/templates/cluster
 
 # Non-root: UID 1000 with group 0, so the image also runs with the arbitrary UID

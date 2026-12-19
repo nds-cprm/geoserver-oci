@@ -1,0 +1,33 @@
+<!-- CORS filter added by docker-entrypoint.sh (GEOSERVER_CORS_ALLOWED_ORIGINS) -->
+<filter-mapping>
+    <filter-name>cross-origin</filter-name>
+    <url-pattern>/*</url-pattern>
+</filter-mapping>
+<filter>
+    <filter-name>cross-origin</filter-name>
+    <filter-class>org.apache.catalina.filters.CorsFilter</filter-class>
+    <init-param>
+        <param-name>cors.allowed.origins</param-name>
+        <param-value>@CORS_ALLOWED_ORIGINS@</param-value>
+    </init-param>
+    <!-- PUT and DELETE are left out: only the REST API uses them, and its preflight is refused by
+         the GeoServer security before reaching this filter -->
+    <init-param>
+        <param-name>cors.allowed.methods</param-name>
+        <param-value>GET,POST,HEAD,OPTIONS</param-value>
+    </init-param>
+    <!-- Tomcat has no wildcard here: "*" would refuse every preflight that declares a header -->
+    <init-param>
+        <param-name>cors.allowed.headers</param-name>
+        <param-value>Origin,Accept,X-Requested-With,Content-Type,Access-Control-Request-Method,Access-Control-Request-Headers</param-value>
+    </init-param>
+    <!-- Never with credentials: cookies and Basic auth stay out of cross-origin reads -->
+    <init-param>
+        <param-name>cors.support.credentials</param-name>
+        <param-value>false</param-value>
+    </init-param>
+    <init-param>
+        <param-name>cors.preflight.maxage</param-name>
+        <param-value>3600</param-value>
+    </init-param>
+</filter>
