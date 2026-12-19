@@ -17,6 +17,8 @@
 #    without layers.properties gives a warning.
 # 8. Context path: "/" serves on the root context (ROOT.xml); a value Tomcat would serve on another
 #    path ("/ROOT", "#") or with an invalid segment aborts the start.
+# 9. GEOWEBCACHE_CACHE_DIR: a missing directory is created (tiles land there, writable by the group);
+#    a relative path, a path with a space or a directory without write permission aborts the start.
 set -eu
 
 IMAGE=${1:?usage: $0 <image>}
@@ -87,6 +89,8 @@ TMPFS="--tmpfs /tmp --tmpfs /usr/local/tomcat/logs --tmpfs /usr/local/tomcat/tem
 "$DOCKER" run -d --name "$NAME" --user 1000680000:0 --read-only $TMPFS \
     --tmpfs /usr/local/tomcat/conf/Catalina:mode=0770,gid=0 \
     --tmpfs /srv/geoserver/data:mode=0770,gid=0 \
+    --tmpfs /srv/geoserver/cache:mode=0770,gid=0 \
+    -e GEOWEBCACHE_CACHE_DIR=/srv/geoserver/cache/gwc \
     -e GEOSERVER_CONTEXT_PATH=/geoserver-admin \
     -e GEOSERVER_CORS_ALLOWED_ORIGINS=https://example.org \
     -e GEOSERVER_CSRF_WHITELIST=' example.org, www.example.org ' \
@@ -129,6 +133,12 @@ echo "security/layers.properties created"
     grep -qx -- '-DGEOSERVER_CSRF_WHITELIST=example.org,www.example.org,gs.example.org' ||
     fail "GEOSERVER_CSRF_WHITELIST not passed to the JVM"
 echo "CSRF: whitelist example.org,www.example.org,gs.example.org"
+
+echo "## GeoWebCache cache directory created"
+modes=$("$DOCKER" exec "$NAME" stat -c '%a %n' /srv/geoserver/cache/gwc/geowebcache.xml) ||
+    fail "geowebcache.xml not created in GEOWEBCACHE_CACHE_DIR"
+echo "$modes"
+echo "$modes" | awk '{ if (substr($1, 2, 1) !~ /[67]/) exit 1 }' || fail "GeoWebCache files not writable by the group"
 
 echo "## cluster.properties from the mount, old variable ignored"
 "$DOCKER" exec "$NAME" grep -qx "instanceName=smoke-test" /srv/geoserver/data/cluster/cluster.properties ||
@@ -234,5 +244,15 @@ for v in /ROOT '/geo#x' /a//b /a/../b '/geo server'; do
     echo "$out" | grep -q "GEOSERVER_CONTEXT_PATH=.* is invalid" || fail "no message about GEOSERVER_CONTEXT_PATH=$v: $out"
 done
 echo "/ROOT, #, //, .. and a space: aborted with the message"
+
+echo "## GEOWEBCACHE_CACHE_DIR: invalid values abort the start"
+for v in gwc '/srv/geoserver/my cache' /usr/local/tomcat/gwc; do
+    if out=$("$DOCKER" run --rm -e "GEOWEBCACHE_CACHE_DIR=$v" "$IMAGE" true 2>&1); then
+        fail "GEOWEBCACHE_CACHE_DIR=$v should abort the start"
+    fi
+    echo "$out" | grep -q "GEOWEBCACHE_CACHE_DIR.*\(is invalid\|is not writable\)" ||
+        fail "no message about GEOWEBCACHE_CACHE_DIR=$v: $out"
+done
+echo "relative, with a space and not writable: aborted with the message"
 
 echo OK

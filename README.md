@@ -77,7 +77,7 @@ Sem o volume em `conf/Catalina`, o container para com uma mensagem que aponta o 
 | `GEOSERVER_CSRF_WHITELIST` | | Hosts aceitos pela proteção contra CSRF, separados por vírgula, sem esquema, porta ou caminho. Ver [Segurança da interface e dos dados](#segurança-da-interface-e-dos-dados) |
 | `PROXY_BASE_URL` | | Endereço público do GeoServer (lido pelo próprio GeoServer). O host entra na lista do CSRF |
 | `GEOSERVER_DISABLE_MARLIN` | `false` | `true` desliga o renderizador Marlin |
-| `GEOWEBCACHE_CACHE_DIR` | | Diretório do cache do GeoWebCache (precisa existir e ser gravável) |
+| `GEOWEBCACHE_CACHE_DIR` | | Diretório do cache do GeoWebCache: tiles, `geowebcache.xml` (gridsets e blobstores) e `tmp`. Vazio: `gwc/` no diretório de dados. Caminho absoluto, sem espaços; criado se não existir. Sem permissão de escrita, o container não sobe |
 | `GEOSERVER_APPSCHEMA_PROPERTIES_FILE` | | Arquivo de propriedades do App-Schema |
 | `CLUSTER_CONFIG_SOURCE_DIR` | `/etc/geoserver/cluster` | Onde montar o `cluster.properties` do JMS Cluster (ver [JMS Cluster](#jms-cluster)) |
 | `CLUSTER_CONFIG_DIR` | `$GEOSERVER_DATA_DIR/cluster` | Diretório gravável para onde o entrypoint copia a configuração do JMS Cluster |
@@ -161,4 +161,4 @@ docker build --build-arg JAVA_MAJOR_VERSION=17 --build-arg GEOSERVER_VERSION=2.2
 | `GEOSERVER_DATA_DIR` | `/srv/geoserver/data` |
 | `MAVEN_IMAGE_TAG`, `TOMCAT_IMAGE_TAG`, `MAVEN_OPTS`, `GEOSERVER_GIT_URL` | ver o `Dockerfile` |
 
-O teste de fumaça (`.github/scripts/smoke-test.sh`) roda no CI antes da publicação: usuário da imagem, UID arbitrário com filesystem somente leitura, `user.name`/`user.home` da JVM (nss_wrapper), outro contexto, CORS, CSRF (lista, host do `PROXY_BASE_URL`, valores inválidos), cookie `SameSite=Lax`, contexto na raiz e valores inválidos de `GEOSERVER_CONTEXT_PATH`, regras de acesso no diretório de dados vazio, `cluster.properties` montado (o aviso das variáveis `CLUSTER_CONFIG_*` e o `instanceName` pelo hostname), reinício, permissões do diretório de dados e a mensagem sem o volume em `conf/Catalina`.
+O teste de fumaça (`.github/scripts/smoke-test.sh`) roda no CI antes da publicação: usuário da imagem, UID arbitrário com filesystem somente leitura, `user.name`/`user.home` da JVM (nss_wrapper), outro contexto, CORS, CSRF (lista, host do `PROXY_BASE_URL`, valores inválidos), cookie `SameSite=Lax`, contexto na raiz e valores inválidos de `GEOSERVER_CONTEXT_PATH`, `GEOWEBCACHE_CACHE_DIR` criado e valores inválidos, regras de acesso no diretório de dados vazio, `cluster.properties` montado (o aviso das variáveis `CLUSTER_CONFIG_*` e o `instanceName` pelo hostname), reinício, permissões do diretório de dados e a mensagem sem o volume em `conf/Catalina`.

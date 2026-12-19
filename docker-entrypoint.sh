@@ -242,16 +242,24 @@ then
         -Dsun.java2d.renderer=org.marlin.pisces.MarlinRenderingEngine"
 fi
 
-# Geowebcache
+# GeoWebCache cache directory (tiles, geowebcache.xml with gridsets and blob stores, tmp). Unset: the
+# data dir (gwc/). Created when missing; the path goes into CATALINA_OPTS, which catalina.sh splits
+# on spaces, so it must be absolute and have no whitespace. GeoWebCache also reads the variable itself
 if [[ -n "$GEOWEBCACHE_CACHE_DIR" ]]
 then
-    if [[ -e "$GEOWEBCACHE_CACHE_DIR" && -w "$GEOWEBCACHE_CACHE_DIR" ]]
+    if [[ "$GEOWEBCACHE_CACHE_DIR" != /* || "$GEOWEBCACHE_CACHE_DIR" =~ [[:space:]] ]]
     then
-        GEOSERVER_OPTS="$GEOSERVER_OPTS -DGEOWEBCACHE_CACHE_DIR=$GEOWEBCACHE_CACHE_DIR"
-    else
-        echo "The directory $GEOWEBCACHE_CACHE_DIR is not writable by user"
+        echo "GEOWEBCACHE_CACHE_DIR='$GEOWEBCACHE_CACHE_DIR' is invalid: use an absolute path without spaces" >&2
         exit 1
     fi
+    if ! mkdir -p "$GEOWEBCACHE_CACHE_DIR" 2> /dev/null || [[ ! -w "$GEOWEBCACHE_CACHE_DIR" ]]
+    then
+        echo "GEOWEBCACHE_CACHE_DIR $GEOWEBCACHE_CACHE_DIR is not writable by user $(id -u) (group $(id -g)):" \
+            "mount a volume there, writable by the group" >&2
+        exit 1
+    fi
+    GEOSERVER_OPTS="$GEOSERVER_OPTS -DGEOWEBCACHE_CACHE_DIR=$GEOWEBCACHE_CACHE_DIR"
+    echo "GeoWebCache cache: $GEOWEBCACHE_CACHE_DIR"
 fi
 
 # AppSchema Plugin - Properties file
