@@ -198,8 +198,20 @@ docker build --build-arg JAVA_MAJOR_VERSION=17 --build-arg GEOSERVER_VERSION=2.2
 | --- | --- |
 | `JAVA_MAJOR_VERSION` | `11` |
 | `GEOSERVER_VERSION` | ver o `Dockerfile` |
-| `GEOSERVER_EXTENSIONS` | `oracle,sqlserver,excel,app-schema,importer,jms-cluster,backup-restore,control-flow,elasticsearch,wps,wps-download,feature-pregeneralized` |
+| `GEOSERVER_EXTENSIONS` | `oracle,sqlserver,app-schema,importer,jms-cluster,backup-restore,control-flow,elasticsearch,wps,wps-download,feature-pregeneralized` (perfis do WAR da 2.27 em diante; até a 2.26, o CI acrescenta `excel`) |
+| `GEOSERVER_PLUGIN_MODULES` | `extension/excel-core,extension/excel-wfs` (formato de saída Excel do WFS, 2.27 em diante; vazio até a 2.26) |
 | `GEOSERVER_DATA_DIR` | `/srv/geoserver/data` |
 | `MAVEN_IMAGE_TAG`, `TOMCAT_IMAGE_TAG`, `MAVEN_OPTS`, `GEOSERVER_GIT_URL` | ver o `Dockerfile` |
 
-O teste de fumaça (`.github/scripts/smoke-test.sh`) roda no CI antes da publicação: usuário da imagem, UID arbitrário com filesystem somente leitura, `user.name`/`user.home` da JVM (nss_wrapper), outro contexto, CORS, CSRF (lista, host do `PROXY_BASE_URL`, valores inválidos), cookie `SameSite=Lax`, contexto na raiz e valores inválidos de `GEOSERVER_CONTEXT_PATH`, `GEOWEBCACHE_CACHE_DIR` criado e valores inválidos, `GEOSERVER_CONSOLE_DISABLED` sem diferença de maiúsculas, `GEOSERVER_APPSCHEMA_PROPERTIES_FILE` (arquivo, ausente, diretório, relativo), opções da JVM (heap pelo limite de memória, padrões mantidos com as variáveis do usuário, outro coletor), regras de acesso no diretório de dados vazio, `cluster.properties` montado (o aviso das variáveis `CLUSTER_CONFIG_*` e o `instanceName` pelo hostname), reinício, permissões do diretório de dados e a mensagem sem o volume em `conf/Catalina`.
+Cada item de `GEOSERVER_EXTENSIONS` precisa ser um perfil do `web/app/pom.xml` da versão construída, e cada item de `GEOSERVER_PLUGIN_MODULES` um módulo dela (caminho sob `src/`); um nome que não existe interrompe o build. `GEOSERVER_PLUGIN_MODULES` serve para o que o GeoServer distribui como plugin, sem perfil no WAR: cada módulo é compilado, e o jar dele, com as dependências que o WAR ainda não tem, vai para o `WEB-INF/lib` (o `install.log` do WAR registra o que entrou e o que já existia).
+
+O formato de saída Excel do WFS era o perfil `excel` até a 2.26; a partir da 2.27 o GeoServer o dividiu em `excel-core` e `excel-wfs`, sem perfil no WAR, que são o padrão de `GEOSERVER_PLUGIN_MODULES`. Para construir uma versão até a 2.26 com Excel:
+
+```bash
+docker build --build-arg JAVA_MAJOR_VERSION=11 --build-arg GEOSERVER_VERSION=2.26.4 \
+    --build-arg GEOSERVER_EXTENSIONS=oracle,sqlserver,excel,app-schema,importer,jms-cluster,backup-restore,control-flow,elasticsearch,wps,wps-download,feature-pregeneralized \
+    --build-arg GEOSERVER_PLUGIN_MODULES= \
+    -t geoserver:2.26.4 .
+```
+
+O teste de fumaça (`.github/scripts/smoke-test.sh`) roda no CI antes da publicação: usuário da imagem, formato de saída `excel2007` no WFS, UID arbitrário com filesystem somente leitura, `user.name`/`user.home` da JVM (nss_wrapper), outro contexto, CORS, CSRF (lista, host do `PROXY_BASE_URL`, valores inválidos), cookie `SameSite=Lax`, contexto na raiz e valores inválidos de `GEOSERVER_CONTEXT_PATH`, `GEOWEBCACHE_CACHE_DIR` criado e valores inválidos, `GEOSERVER_CONSOLE_DISABLED` sem diferença de maiúsculas, `GEOSERVER_APPSCHEMA_PROPERTIES_FILE` (arquivo, ausente, diretório, relativo), opções da JVM (heap pelo limite de memória, padrões mantidos com as variáveis do usuário, outro coletor), regras de acesso no diretório de dados vazio, `cluster.properties` montado (o aviso das variáveis `CLUSTER_CONFIG_*` e o `instanceName` pelo hostname), reinício, permissões do diretório de dados e a mensagem sem o volume em `conf/Catalina`.

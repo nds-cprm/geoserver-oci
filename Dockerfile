@@ -11,7 +11,15 @@ FROM docker.io/library/maven:${MAVEN_IMAGE_TAG} AS builder
 ARG GEOSERVER_VERSION
 ARG GEOSERVER_GIT_URL=https://github.com/geoserver/geoserver.git
 ARG MAVEN_OPTS="-Xmx512M"
-ARG GEOSERVER_EXTENSIONS=oracle,sqlserver,excel,app-schema,importer,jms-cluster,backup-restore,control-flow,elasticsearch,wps,wps-download,feature-pregeneralized
+# Profiles of the WAR (web/app/pom.xml) of GeoServer 2.27 and later. Up to 2.26 there is also "excel"
+# (WFS output format); from 2.27 on GeoServer split it into modules without a WAR profile, built
+# through GEOSERVER_PLUGIN_MODULES. The CI passes the list with excel (and no plugin modules) only
+# to the older versions
+ARG GEOSERVER_EXTENSIONS=oracle,sqlserver,app-schema,importer,jms-cluster,backup-restore,control-flow,elasticsearch,wps,wps-download,feature-pregeneralized
+# Modules (paths under src/) released as plugins, without a profile in the WAR: each one is built and
+# its jar, with the runtime dependencies the WAR does not have yet, goes to WEB-INF/lib.
+# Default: the Excel output format of the WFS (GeoServer 2.27 and later). Empty: no plugin module
+ARG GEOSERVER_PLUGIN_MODULES=extension/excel-core,extension/excel-wfs
 
 ENV MAVEN_OPTS=${MAVEN_OPTS}
 
@@ -28,8 +36,11 @@ VOLUME ["/root/.m2"]
 
 WORKDIR /root/geoserver/src
 
-# Each extension must be a profile of the WAR (web/app/pom.xml), checked before the build: Maven only
-# warns about an unknown profile, and a misspelled extension would be left out silently
+# Each extension must be a profile of the WAR (web/app/pom.xml), and each plugin module a module of
+# this GeoServer version, checked before the build: Maven only warns about an unknown profile, and a
+# misspelled extension would be left out silently.
+# One RUN: /root/.m2 is a VOLUME, so the modules installed by the first build do not outlive the step.
+# A plugin jar whose artifact is already in the WAR (another version included) is not copied.
 RUN missing=""; \
     for p in $(echo "$GEOSERVER_EXTENSIONS" | tr ',' ' '); do \
         grep -q "<id>$p</id>" web/app/pom.xml || missing="$missing $p"; \
@@ -37,8 +48,36 @@ RUN missing=""; \
     if [ -n "$missing" ]; then \
         echo "GEOSERVER_EXTENSIONS: not a profile of web/app/pom.xml in GeoServer $GEOSERVER_VERSION:$missing" >&2; exit 1; \
     fi; \
+    modules=$(echo "$GEOSERVER_PLUGIN_MODULES" | tr ',' ' '); \
+    for m in $modules; do \
+        [ -f "$m/pom.xml" ] || missing="$missing $m"; \
+    done; \
+    if [ -n "$missing" ]; then \
+        echo "GEOSERVER_PLUGIN_MODULES: not a module of GeoServer $GEOSERVER_VERSION:$missing" >&2; exit 1; \
+    fi; \
     mvn -DskipTests clean install \
         -P $GEOSERVER_EXTENSIONS | tee install.log && \
+    if [ -n "$modules" ]; then \
+        LIB=web/app/target/geoserver/WEB-INF/lib; \
+        PLUGIN=/tmp/plugin-jars; \
+        mkdir -p $PLUGIN; \
+        mvn -DskipTests install -P allExtensions -pl "$GEOSERVER_PLUGIN_MODULES" >> install.log 2>&1 || \
+            { tail -50 install.log >&2; exit 1; }; \
+        for m in $modules; do \
+            cp $m/target/*-$GEOSERVER_VERSION.jar $PLUGIN/ && \
+            mvn -f $m/pom.xml dependency:copy-dependencies -DincludeScope=runtime \
+                -DoutputDirectory=$PLUGIN >> install.log 2>&1 || { tail -50 install.log >&2; exit 1; }; \
+        done; \
+        for jar in $PLUGIN/*.jar; do \
+            name=$(basename "$jar"); \
+            artifact=$(echo "$name" | sed -E 's/-[0-9][^-]*(-[A-Za-z0-9.]+)?\.jar$//'); \
+            if ls "$LIB/$artifact"-[0-9]*.jar > /dev/null 2>&1; then \
+                echo "plugin modules: $name not copied, the WAR has $(cd $LIB && ls "$artifact"-[0-9]*.jar)" >> install.log; \
+            else \
+                cp "$jar" $LIB/ && echo "plugin modules: $name added" | tee -a install.log; \
+            fi; \
+        done; \
+    fi && \
     mv install.log ./web/app/target/geoserver/install.log
 
 

@@ -13,11 +13,19 @@ jobs:
       matrix:
         # plain: publica também a tag sem sufixo (:<versão>). Só para versões que o
         # workflow do Java 17 não constrói, senão as duas imagens disputariam a tag
+        # build_args: build args a mais, só onde o padrão do Dockerfile (2.27+) não serve. Até a 2.26
+        # o Excel do WFS é o perfil excel do WAR, e os módulos excel-core/excel-wfs não existem
         include:
           - version: 2.24.2
             plain: true
+            build_args: |
+              GEOSERVER_EXTENSIONS=oracle,sqlserver,excel,app-schema,importer,jms-cluster,backup-restore,control-flow,elasticsearch,wps,wps-download,feature-pregeneralized
+              GEOSERVER_PLUGIN_MODULES=
           - version: 2.26.4
             plain: true
+            build_args: |
+              GEOSERVER_EXTENSIONS=oracle,sqlserver,excel,app-schema,importer,jms-cluster,backup-restore,control-flow,elasticsearch,wps,wps-download,feature-pregeneralized
+              GEOSERVER_PLUGIN_MODULES=
           - version: 2.27.7
             plain: false
     steps:
@@ -47,6 +55,7 @@ jobs:
         build-args: |
           JAVA_MAJOR_VERSION=11
           GEOSERVER_VERSION=${{ matrix.version }}
+          ${{ matrix.build_args }}
         pull: true
         load: true
         tags: geoserver:smoke-test
@@ -68,7 +77,8 @@ jobs:
         file: Dockerfile
         build-args: |
           JAVA_MAJOR_VERSION=11
-          GEOSERVER_VERSION=${{ matrix.version }} 
+          GEOSERVER_VERSION=${{ matrix.version }}
+          ${{ matrix.build_args }}
         # Always attempt to pull all referenced images
         pull: true
         # Push is a shorthand for --output=type=registry

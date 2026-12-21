@@ -3,7 +3,8 @@
 # 1. The image user is 1000:0.
 # 2. Starts the container as it runs in production (arbitrary UID with group 0, read-only root
 #    filesystem with a volume on each path the image writes), with another context path and a CORS
-#    origin; waits for the web interface, requests the WMS capabilities and checks the CORS header.
+#    origin; waits for the web interface, requests the WMS capabilities, checks that the WFS offers
+#    the excel2007 output format and checks the CORS header.
 #    The JMS cluster configuration comes from a mounted cluster.properties (read-only, as a
 #    ConfigMap); an old CLUSTER_CONFIG_* variable is ignored with a warning.
 # 3. Restarts it (the volumes are kept): the context and web.xml are generated again, without error.
@@ -113,6 +114,10 @@ code=$("$DOCKER" exec "$NAME" curl -s -o /dev/null -w '%{http_code}' \
     "$URL/ows?service=WMS&version=1.3.0&request=GetCapabilities")
 [ "$code" = 200 ] || fail "WMS GetCapabilities: $code"
 echo "WMS GetCapabilities: 200"
+# Excel output format of the WFS: the excel profile up to 2.26, GEOSERVER_PLUGIN_MODULES from 2.27 on
+"$DOCKER" exec "$NAME" curl -s "$URL/ows?service=WFS&version=1.1.0&request=GetCapabilities" |
+    grep -q '>excel2007<' || fail "WFS GetCapabilities without the excel2007 output format"
+echo "WFS output format excel2007: registered"
 cors=$("$DOCKER" exec "$NAME" curl -s -o /dev/null -D - -H 'Origin: https://example.org' \
     "$URL/ows?service=WMS&version=1.3.0&request=GetCapabilities" | tr -d '\r' |
     grep -i '^access-control-allow-origin:' || :)
